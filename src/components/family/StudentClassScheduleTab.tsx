@@ -100,23 +100,24 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
   // Realtime Supabase Data States
   const [schedules, setSchedules] = useState<ClassScheduleItem[]>([]);
   const [managementTeam, setManagementTeam] = useState<ManagementMember[]>([]);
+  // dados reais da escola (vazios até carregar; nada inventado)
   const [schoolContact, setSchoolContact] = useState<SchoolContactData>({
-    id: '11111111-1111-1111-1111-111111111111',
-    name: 'Escola Municipal Vereador José Ferreira de Aguiar',
-    address: 'Rua João Luiz Faria, nº 51, Darcy Ribeiro',
-    city: 'Contagem',
-    state: 'MG',
-    postal_code: '32060-531',
-    email: 'contato@joseferreira.educacao.gov.br',
-    phone_fixed: '(31) 3352-5000',
-    phone_mobile: '(31) 99849-5659'
+    id: '',
+    name: '',
+    address: '',
+    city: '',
+    state: '',
+    postal_code: '',
+    email: '',
+    phone_fixed: '',
+    phone_mobile: ''
   });
   const [shiftsInfo, setShiftsInfo] = useState({
-    name: '1º Turno (Matutino)',
-    startTime: '07:30',
-    endTime: '12:00',
-    intervalStart: '09:40',
-    intervalEnd: '09:55'
+    name: '',
+    startTime: '',
+    endTime: '',
+    intervalStart: '',
+    intervalEnd: ''
   });
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -149,7 +150,7 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
     return activeStudentList.find(s => s.id === selectedStudentId) || student || activeStudentList[0] || null;
   }, [activeStudentList, selectedStudentId, student]);
 
-  const gradeName = studentObj?.grade || (studentObj as any)?.class_name || '7º Ano';
+  const gradeName = (studentObj as any)?.class_name || studentObj?.grade || 'Sem turma';
   
   // Resolve school / organization ID for tenant isolation
   const targetSchoolId = useMemo(() => {
@@ -163,33 +164,27 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
     if (rawId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId)) {
       return rawId;
     }
-    return '11111111-1111-1111-1111-111111111111';
+    return '';
   }, [studentObj, currentUser]);
 
   // Resolve class id cleanly
   const targetClassId = useMemo(() => {
     if (propTargetClassId) return propTargetClassId;
     if ((studentObj as any)?.class_id) return (studentObj as any).class_id;
-    return '5af20502-39e1-4b86-8ca4-8a01c4eb017a';
+    return ''; // estudante ainda sem turma
   }, [propTargetClassId, studentObj]);
 
   const targetRoomName = useMemo(() => {
     if (studentObj?.room) return studentObj.room;
-    return 'Sala 08';
+    return '';
   }, [studentObj?.room]);
 
   // Dynamic Time Slots (initialized from official school shifts in schedule_time_slots)
-  const [timeSlots, setTimeSlots] = useState<Array<{ id: string; label: string; start: string; end: string; timeSlot: string; isInterval: boolean; periodNumber?: number }>>([
-    { id: 'ts-1', label: '1ª AULA', start: '07:30', end: '08:15', timeSlot: '07:30 - 08:15', isInterval: false, periodNumber: 1 },
-    { id: 'ts-2', label: '2ª AULA', start: '08:15', end: '09:00', timeSlot: '08:15 - 09:00', isInterval: false, periodNumber: 2 },
-    { id: 'ts-int', label: 'INTERVALO ESCOLAR / RECREIO', start: '09:40', end: '09:55', timeSlot: '09:40 - 09:55', isInterval: true },
-    { id: 'ts-3', label: '3ª AULA', start: '09:55', end: '10:40', timeSlot: '09:55 - 10:40', isInterval: false, periodNumber: 3 },
-    { id: 'ts-4', label: '4ª AULA', start: '10:40', end: '11:30', timeSlot: '10:40 - 11:30', isInterval: false, periodNumber: 4 },
-    { id: 'ts-5', label: '5ª AULA', start: '11:30', end: '12:00', timeSlot: '11:30 - 12:00', isInterval: false, periodNumber: 5 },
-  ]);
+  const [timeSlots, setTimeSlots] = useState<Array<{ id: string; label: string; start: string; end: string; timeSlot: string; isInterval: boolean; periodNumber?: number }>>([]);
 
   // 1. Fetch Management Team from Supabase school_management_team
   const loadManagementTeamData = async () => {
+    if (!targetSchoolId) return;
     try {
       const { data: teamData, error: teamErr } = await supabase
         .from('school_management_team')
@@ -235,6 +230,7 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
 
   // 2. Fetch School Address & Contact from public.schools / public.organizations
   const loadSchoolContactData = async () => {
+    if (!targetSchoolId) return;
     try {
       const { data: schoolRow } = await supabase
         .from('schools')
@@ -244,14 +240,14 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
 
       const orgData = await institutionService.getOrganization(targetSchoolId);
 
-      const resolvedName = schoolRow?.name || orgData?.name || orgData?.official_name || studentObj?.schoolUnit || 'Escola Municipal Vereador José Ferreira de Aguiar';
-      const resolvedAddress = schoolRow?.address || orgData?.address || 'Rua João Luiz Faria, nº 51, Darcy Ribeiro';
-      const resolvedCity = schoolRow?.city || orgData?.city || 'Contagem';
-      const resolvedState = schoolRow?.state || orgData?.state || 'MG';
-      const resolvedCep = schoolRow?.postal_code || schoolRow?.cep || orgData?.postal_code || '32060-531';
-      const resolvedEmail = schoolRow?.email || orgData?.email || 'contato@joseferreira.educacao.gov.br';
-      const resolvedPhoneFixed = orgData?.phone_fixed || schoolRow?.phone || orgData?.phone || '(31) 3352-5000';
-      const resolvedPhoneMobile = orgData?.phone_mobile || '(31) 99849-5659';
+      const resolvedName = orgData?.trade_name || orgData?.name || schoolRow?.name || orgData?.official_name || (studentObj as any)?.school_name || '';
+      const resolvedAddress = orgData?.address || schoolRow?.address || '';
+      const resolvedCity = orgData?.city || schoolRow?.city || '';
+      const resolvedState = orgData?.state || schoolRow?.state || '';
+      const resolvedCep = orgData?.postal_code || schoolRow?.postal_code || schoolRow?.cep || '';
+      const resolvedEmail = orgData?.email || schoolRow?.email || '';
+      const resolvedPhoneFixed = orgData?.phone_fixed || orgData?.phone || schoolRow?.phone || '';
+      const resolvedPhoneMobile = orgData?.phone_mobile || '';
 
       setSchoolContact({
         id: targetSchoolId,
@@ -321,17 +317,37 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
 
       setSchedules(loadedRecords);
 
+      // horários a partir da própria grade (vale se a escola ainda não cadastrou os horários do turno)
+      const periodsFromGrade = Array.from(
+        new Map(
+          loadedRecords
+            .filter((r: any) => r.period_number)
+            .map((r: any) => [Number(r.period_number), r] as [number, any])
+        ).values()
+      )
+        .sort((a: any, b: any) => Number(a.period_number) - Number(b.period_number))
+        .map((r: any) => ({
+          id: `p-${r.period_number}`,
+          label: `${r.period_number}ª AULA`,
+          start: (r.start_time || '').slice(0, 5),
+          end: (r.end_time || '').slice(0, 5),
+          timeSlot: `${(r.start_time || '').slice(0, 5)} - ${(r.end_time || '').slice(0, 5)}`,
+          isInterval: false,
+          periodNumber: Number(r.period_number),
+        }));
+      setTimeSlots(periodsFromGrade);
+
       // 3.3 Fetch Shifts and Dynamic Time Slots from single source of truth
       try {
-        const resolvedShiftName = studentObj?.shift || '1º Turno (Matutino)';
-        const shiftData = await classScheduleService.getShiftInfo(targetSchoolId, resolvedShiftName);
+        const resolvedShiftName = (studentObj as any)?.shift || '';
+        const shiftData = resolvedShiftName ? await classScheduleService.getShiftInfo(targetSchoolId, resolvedShiftName) : null;
         if (shiftData) {
           setShiftsInfo({
-            name: shiftData.name || '1º Turno (Matutino)',
-            startTime: shiftData.startTime || '07:30',
-            endTime: shiftData.endTime || '12:00',
-            intervalStart: shiftData.breakStart || '09:40',
-            intervalEnd: shiftData.breakEnd || '09:55',
+            name: shiftData.name || resolvedShiftName,
+            startTime: shiftData.startTime || '',
+            endTime: shiftData.endTime || '',
+            intervalStart: shiftData.breakStart || '',
+            intervalEnd: shiftData.breakEnd || '',
           });
 
           if (shiftData.periods && shiftData.periods.length > 0) {
@@ -575,7 +591,7 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
                 <div className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full">
                   {activeStudentList.map((st: any) => {
                     const isSelected = selectedStudentId === st.id;
-                    const photoSrc = st.photoUrl || st.photo || 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150';
+                    const photoSrc = st.photoUrl || st.photo || '';
                     return (
                       <button
                         key={st.id}
@@ -591,14 +607,16 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
                             : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
                         }`}
                       >
-                        <img 
-                          src={photoSrc} 
-                          alt={st.name || st.full_name} 
-                          className="w-6 h-6 rounded-full object-cover border border-white/60 shrink-0" 
-                        />
+                        {photoSrc ? (
+                          <img src={photoSrc} alt="" className="w-6 h-6 rounded-full object-cover border border-white/60 shrink-0" />
+                        ) : (
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/20 text-[10px] font-bold">
+                            {(st.name || st.full_name || '?').slice(0, 1)}
+                          </span>
+                        )}
                         <span>{st.name || st.full_name}</span>
                         <span className={`text-xs font-mono ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
-                          ({st.grade || '7º Ano'})
+                          ({(st as any).class_name || st.grade || 'Sem turma'})
                         </span>
                       </button>
                     );
@@ -616,17 +634,17 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1">
                 <span className="text-xs text-slate-500 font-bold uppercase tracking-wider block">Turno</span>
                 <strong className="text-base text-emerald-800 font-semibold">
-                  {shiftsInfo.name.includes('1º') || shiftsInfo.name.includes('Matutino') ? 'Matutino (Manhã)' : shiftsInfo.name}
+                  {shiftsInfo.name || (studentObj as any)?.shift || '—'}
                 </strong>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1">
                 <span className="text-xs text-slate-500 font-bold uppercase tracking-wider block">Sala Principal</span>
-                <strong className="text-base text-slate-900 font-semibold">{targetRoomName}</strong>
+                <strong className="text-base text-slate-900 font-semibold">{targetRoomName || '—'}</strong>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1">
                 <span className="text-xs text-slate-500 font-bold uppercase tracking-wider block">Unidade Escolar</span>
                 <strong className="text-sm text-slate-800 font-semibold truncate block" title={schoolContact.name}>
-                  {schoolContact.name.length > 22 ? schoolContact.name.substring(0, 22) + '...' : schoolContact.name}
+                  {schoolContact.name ? (schoolContact.name.length > 22 ? schoolContact.name.substring(0, 22) + '...' : schoolContact.name) : '—'}
                 </strong>
               </div>
             </div>
@@ -648,15 +666,15 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
             <div className="space-y-2.5 text-sm">
               <div className="flex justify-between items-center text-slate-700">
                 <span className="text-xs font-medium">Início das Aulas:</span>
-                <strong className="text-emerald-700 font-mono text-sm">{shiftsInfo.startTime}</strong>
+                <strong className="text-emerald-700 font-mono text-sm">{shiftsInfo.startTime || '—'}</strong>
               </div>
               <div className="flex justify-between items-center text-slate-700">
                 <span className="text-xs font-medium">Recreio / Intervalo:</span>
-                <strong className="text-amber-800 font-mono text-sm">{shiftsInfo.intervalStart} às {shiftsInfo.intervalEnd}</strong>
+                <strong className="text-amber-800 font-mono text-sm">{shiftsInfo.intervalStart ? `${shiftsInfo.intervalStart} às ${shiftsInfo.intervalEnd}` : '—'}</strong>
               </div>
               <div className="flex justify-between items-center text-slate-700">
                 <span className="text-xs font-medium">Término do Turno:</span>
-                <strong className="text-rose-700 font-mono text-sm">{shiftsInfo.endTime}</strong>
+                <strong className="text-rose-700 font-mono text-sm">{shiftsInfo.endTime || '—'}</strong>
               </div>
             </div>
 
@@ -703,9 +721,11 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
         <div className="p-12 text-center bg-white rounded-3xl border border-slate-200 shadow-sm space-y-4">
           <Calendar className="w-12 h-12 text-slate-400 mx-auto" />
           <div className="space-y-1.5">
-            <h4 className="font-bold text-slate-800 text-lg">A coordenação pedagógica ainda não publicou os horários para esta turma</h4>
+            <h4 className="font-bold text-slate-800 text-lg">{targetClassId ? 'A escola ainda não publicou o horário desta turma' : 'O estudante ainda não está em uma turma'}</h4>
             <p className="text-slate-500 text-sm max-w-lg mx-auto">
-              A grade semanal do estudante <strong>{studentObj?.name || studentObj?.full_name}</strong> está sendo elaborada pela equipe escolar. Qualquer alteração ou publicação pelo gestor atualizará esta tela instantaneamente em tempo real.
+              {targetClassId
+                ? 'Assim que a escola publicar a grade, ela aparece aqui na hora.'
+                : 'Quando a secretaria colocar o estudante em uma turma, o horário aparece aqui.'}
             </p>
           </div>
           <div className="pt-2">

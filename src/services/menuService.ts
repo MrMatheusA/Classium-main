@@ -110,7 +110,7 @@ export const menuService = {
 
     const orgId = await resolveOrgId(payload.organization_id || payload.school_id);
     if (!orgId) throw new Error(NO_SCHOOL_ERROR);
-    const schoolId = isUuid(payload.school_id) ? payload.school_id : orgId;
+    const schoolId = orgId; // escola conferida (nunca o código da unidade)
 
     const isPdf = isPdfFile(file);
     if (!isPdf && !isImageFile(file)) {

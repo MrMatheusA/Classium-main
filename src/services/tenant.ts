@@ -7,18 +7,11 @@ export function isUuid(id: string | null | undefined): id is string {
 }
 
 let cachedOrg: { userId: string; orgId: string | null } | null = null;
+/** Ids já conferidos nesta sessão: true = é uma escola do usuário */
+const checkedIds = new Map<string, boolean>();
 
-/**
- * Devolve a escola (organization_id) ativa.
- * Usa o id informado pela tela; se não vier, busca a escola do usuário logado.
- * Nunca inventa um id: sem escola, devolve null e quem chamou mostra o erro.
- */
-export async function resolveOrgId(provided?: string | null): Promise<string | null> {
-  if (isUuid(provided)) return provided;
-
-  const { data: { session } } = await supabase.auth.getSession();
-  const userId = session?.user?.id;
-  if (!userId) return null;
+/** Escola principal do usuário logado (ou null) */
+async function currentUserOrg(userId: string): Promise<string | null> {
   if (cachedOrg && cachedOrg.userId === userId) return cachedOrg.orgId;
 
   let orgId: string | null = null;
@@ -40,8 +33,38 @@ export async function resolveOrgId(provided?: string | null): Promise<string | n
   return orgId;
 }
 
+/**
+ * Devolve a escola (organization_id) ativa.
+ * O id informado pela tela só vale se for de fato uma escola do usuário:
+ * algumas telas passam o código da "unidade" (que não é a escola), e aí os
+ * dados eram gravados e procurados no lugar errado. Nesse caso, usa a escola
+ * do usuário logado. Nunca inventa um id: sem escola, devolve null.
+ */
+export async function resolveOrgId(provided?: string | null): Promise<string | null> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const userId = session?.user?.id;
+  if (!userId) return isUuid(provided) ? provided : null;
+
+  const mine = await currentUserOrg(userId);
+
+  if (isUuid(provided)) {
+    if (provided === mine) return provided;
+    const key = `${userId}:${provided}`;
+    let ok = checkedIds.get(key);
+    if (ok === undefined) {
+      const { data, error } = await supabase.rpc('classium_is_member', { p_org: provided });
+      ok = !error && data === true;
+      checkedIds.set(key, ok);
+    }
+    if (ok) return provided;
+  }
+
+  return mine;
+}
+
 export function clearOrgCache() {
   cachedOrg = null;
+  checkedIds.clear();
 }
 
 export const NO_SCHOOL_ERROR = 'Não foi possível identificar a escola. Saia e entre de novo no sistema.';

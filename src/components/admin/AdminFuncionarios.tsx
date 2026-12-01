@@ -8,6 +8,8 @@ import { isValidCPF, maskCPF, maskCPFSecret, maskCellPhone } from '../../utils/m
 import { Alert, Avatar, Badge, Button, EmptyState, Field, Modal, Skeleton, TableShell, Toast, Toggle, cx, inputCls, tdCls, thCls } from '../ui/kit';
 import { ConfirmModal, MetricStrip, ModuleHeader, RoundIconButton, Segmented } from '../ui/ModuleParts';
 import { useActiveOrgId } from '../../hooks/useActiveOrgId';
+import { supabase } from '../../lib/supabase';
+import { classesService } from '../../services/classes/classes.service';
 
 /*
  * Funcionários da escola.
@@ -62,6 +64,35 @@ export function AdminFuncionarios() {
   const [grantError, setGrantError] = useState<string | null>(null);
   const [granting, setGranting] = useState(false);
 
+  // turmas do professor
+  const [classOptions, setClassOptions] = useState<{ id: string; name: string; shift?: string }[]>([]);
+  const [classIds, setClassIds] = useState<string[]>([]);
+  const [referenceClassIds, setReferenceClassIds] = useState<string[]>([]);
+  const [classesLoading, setClassesLoading] = useState(false);
+
+  const loadClassOptions = async (staffId?: string) => {
+    setClassesLoading(true);
+    setClassIds([]);
+    setReferenceClassIds([]);
+    const [list, current] = await Promise.all([
+      classesService.getClassesByOrganization(organizationId as any),
+      staffId ? supabase.rpc('classium_staff_classes', { p_staff_id: staffId }) : Promise.resolve({ data: [] } as any),
+    ]);
+    setClassOptions(((list as any[]) || []).map(c => ({ id: c.id, name: c.name, shift: c.shift })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true })));
+    const cur = Array.isArray(current.data) ? (current.data as any[]) : [];
+    setClassIds(cur.map(c => c.class_id));
+    setReferenceClassIds(cur.filter(c => c.is_reference).map(c => c.class_id));
+    setClassesLoading(false);
+  };
+
+  /** grava as turmas do professor; devolve a mensagem de erro, se houver */
+  const saveClasses = async (staffId: string, role: string): Promise<string | null> => {
+    if (role !== 'docente') return null;
+    const { data, error } = await supabase.rpc('classium_set_staff_classes', { p_staff_id: staffId, p_class_ids: classIds });
+    if (error || (data as any)?.success === false) return (data as any)?.error || 'tente salvar de novo.';
+    return null;
+  };
+
   const [confirm, setConfirm] = useState<{ kind: 'reset' | 'block' | 'unblock' | 'deactivate' | 'reactivate'; staff: StaffMember } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -114,6 +145,7 @@ export function AdminFuncionarios() {
     setEditing(null);
     setFormError(null);
     setForm({ ...EMPTY_FORM });
+    loadClassOptions();
   };
 
   const openEdit = (s: StaffMember) => {
@@ -129,6 +161,7 @@ export function AdminFuncionarios() {
       shifts: s.shifts || [],
       createAccess: false,
     });
+    loadClassOptions(s.id);
   };
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm(prev => (prev ? { ...prev, [k]: v } : prev));
@@ -154,18 +187,27 @@ export function AdminFuncionarios() {
       if (editing) {
         const res = await staffService.update(editing, input);
         if (!res.success) return setFormError(res.error);
+        const classErr = await saveClasses(editing.id, form.role);
+        if (classErr) return setFormError(`O cadastro foi salvo, mas as turmas não: ${classErr}`);
         setForm(null);
         setToast({ message: 'Cadastro salvo.', tone: 'success' });
       } else if (form.createAccess) {
         const res = await staffService.createWithAccess(input, organizationId || undefined);
         if (!res.success || !res.data) return setFormError(res.error);
+        const classErr = await saveClasses(res.data.staff.id, form.role);
+        if (classErr) setToast({ message: `Funcionário criado, mas as turmas não foram vinculadas. Abra o cadastro e salve de novo.`, tone: 'danger' });
         setForm(null);
         setCredentials({ name: res.data.staff.full_name, email: res.data.email, password: res.data.temporaryPassword, phone: res.data.staff.phone, isReset: false });
       } else {
         const res = await staffService.create(input, organizationId || undefined);
         if (!res.success) return setFormError(res.error);
+        const classErr = res.data?.id ? await saveClasses(res.data.id, form.role) : null;
         setForm(null);
-        setToast({ message: `${form.full_name.trim()} foi cadastrado.`, tone: 'success' });
+        setToast(
+          classErr
+            ? { message: `${form.full_name.trim()} foi cadastrado, mas as turmas não. Abra o cadastro e salve de novo.`, tone: 'danger' }
+            : { message: `${form.full_name.trim()} foi cadastrado.`, tone: 'success' },
+        );
       }
       await load();
     } finally {
@@ -493,6 +535,46 @@ export function AdminFuncionarios() {
                 </div>
               </div>
             </div>
+
+            {form.role === 'docente' && (
+              <div className="rounded-2xl border border-[var(--border)] p-4">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-[13px] font-semibold text-[var(--text-heading)]">Turmas em que dá aula</p>
+                  {classIds.length > 0 && <span className="text-[12px] text-[var(--text-muted)]">{classIds.length} turma(s)</span>}
+                </div>
+                {classesLoading ? (
+                  <Skeleton className="h-16 w-full" />
+                ) : classOptions.length === 0 ? (
+                  <p className="text-[13px] text-[var(--text-muted)]">Nenhuma turma cadastrada. Cadastre em Turmas.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {classOptions.map(c => {
+                      const on = classIds.includes(c.id);
+                      const ref = referenceClassIds.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => setClassIds(prev => (on ? prev.filter(x => x !== c.id) : [...prev, c.id]))}
+                          className={cx(
+                            'h-9 rounded-full border px-3.5 text-[13px] font-medium transition-colors',
+                            on ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)]',
+                          )}
+                          title={ref ? 'Professor de referência desta turma' : undefined}
+                        >
+                          {c.name}
+                          {ref && on && ' ★'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="mt-2 text-[12px] text-[var(--text-muted)]">
+                  As turmas marcadas aparecem no Portal Docente. O professor de referência (★) é escolhido em Turmas.
+                </p>
+              </div>
+            )}
 
             {!editing && (
               <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-card-alt)] p-4">

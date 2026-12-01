@@ -22,6 +22,8 @@ import {
   PortariaData,
   InspectorData,
   GateMetricsData,
+  formatValidUntil,
+  isPendingStatus,
   maskCpfDisplay,
 } from '../../services/accessControlService';
 import { playNotificationChime } from '../../utils/audioNotification';
@@ -93,6 +95,11 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
   const [isEmittingToken, setIsEmittingToken] = useState<boolean>(false);
   const [emittedTokenSuccess, setEmittedTokenSuccess] = useState<string | null>(null);
 
+  const [pending, setPending] = useState<PickupAuthorizationData[]>([]);
+  const [cancelTarget, setCancelTarget] = useState<PickupAuthorizationData | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [logs, setLogs] = useState<GateAccessLogData[]>([]);
   const [logFilterResult, setLogFilterResult] = useState<'all' | 'LIBERADO' | 'RECUSADO'>('all');
   const [logSearchQuery, setLogSearchQuery] = useState<string>('');
@@ -112,24 +119,27 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
   const loadData = useCallback(async () => {
     try {
       setIsSyncing(true);
-      const [pts, ins, met, lgData] = await Promise.all([
+      setLoadError(null);
+      const [pts, ins, met, lgData, pend] = await Promise.all([
         AccessControlService.getPortarias(activeSchoolId),
         AccessControlService.getInspectors(activeSchoolId),
         AccessControlService.getMetrics(activeSchoolId),
         AccessControlService.getAuditLogs(activeSchoolId),
+        AccessControlService.getAuthorizations(activeSchoolId, 'pending'),
       ]);
       setPortarias(pts);
-      if (pts.length > 0 && !selectedPortariaId) setSelectedPortariaId(pts[0].id);
+      setSelectedPortariaId((prev) => (prev && pts.some((p) => p.id === prev) ? prev : pts[0]?.id || ''));
       setInspectors(ins);
-      if (ins.length > 0 && !selectedInspectorId) setSelectedInspectorId(ins[0].id);
+      setSelectedInspectorId((prev) => (prev && ins.some((i) => i.id === prev) ? prev : ins[0]?.id || ''));
       setMetrics(met);
       setLogs(lgData);
-    } catch (err) {
-      console.warn('[AdminGateQRCode] Error loading data:', err);
+      setPending(pend.filter((a) => !a.expired));
+    } catch (err: any) {
+      setLoadError(err?.message || 'Não foi possível carregar a portaria. Tente de novo.');
     } finally {
       setIsSyncing(false);
     }
-  }, [activeSchoolId, selectedPortariaId, selectedInspectorId]);
+  }, [activeSchoolId]);
 
   useEffect(() => {
     loadData();
@@ -142,8 +152,8 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
 
   const activePortariaObj = portarias.find((p) => p.id === selectedPortariaId) || portarias[0];
   const activeInspectorObj = inspectors.find((i) => i.id === selectedInspectorId) || inspectors[0];
-  const portariaName = activePortariaObj?.name || 'Portaria';
-  const inspectorName = activeInspectorObj?.name || user?.name || 'Portaria';
+  const portariaName = activePortariaObj?.name || '';
+  const inspectorName = activeInspectorObj?.name || user?.name || '';
 
   const handleSearchToken = async (e?: React.FormEvent, directCode?: string) => {
     if (e) e.preventDefault();
@@ -155,7 +165,7 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
       const auth = await AccessControlService.getAuthorizationByToken(tokenToSearch, activeSchoolId);
       if (auth) {
         setScannedAuth(auth);
-        playNotificationChime('info');
+        playNotificationChime(isPendingStatus(auth.status) && !auth.expired ? 'info' : 'warning');
       } else {
         setScannedAuth(null);
         setTokenNotFound(true);
@@ -212,7 +222,7 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
         rejectionReason,
         schoolId: activeSchoolId,
       });
-      if (res && res.success === false) throw new Error(res.message || 'Não foi possível registrar a recusa.');
+      if (!res?.success) throw new Error(res?.message || 'Não foi possível registrar a recusa.');
       setIsRejectModalOpen(false);
       playNotificationChime('warning');
       showToast('Saída recusada e registrada no histórico.', 'info');
@@ -222,6 +232,24 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
       showToast(err?.message || 'Não foi possível registrar a recusa.', 'danger');
     } finally {
       setIsProcessingAction(false);
+    }
+  };
+
+  const handleCancelAuthorization = async () => {
+    if (!cancelTarget || isCancelling) return;
+    setIsCancelling(true);
+    try {
+      const res = await AccessControlService.cancelAuthorization(cancelTarget.id);
+      if (!res.success) {
+        showToast(res.error || 'Não foi possível cancelar.', 'danger');
+        return;
+      }
+      showToast('Autorização cancelada. O código não vale mais.', 'info');
+      if (scannedAuth?.id === cancelTarget.id) clearInspection();
+      setCancelTarget(null);
+      await loadData();
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -266,27 +294,17 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
 
     setIsEmittingToken(true);
     try {
-      const todayISO = new Date().toISOString().split('T')[0];
       const validUntil = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(); // vale por 6 horas
 
       const res = await AccessControlService.createAuthorization({
         studentIds: [stObj.id],
-        studentsData: [
-          {
-            id: stObj.id,
-            name: stObj.name,
-            grade: stObj.grade || (stObj as any).turma || '',
-            photoUrl: (stObj as any).avatarUrl || (stObj as any).photo_url || '',
-          },
-        ],
         retireeName: emitPickerName,
         retireeCpf: emitPickerCpf,
         retireePhone: emitPickerPhone,
         retireeRelationship: emitPickerRelation,
-        authorizationDate: todayISO,
         validUntil,
-        reason: emitReason || 'Saída autorizada pela secretaria',
-        guardianName: user?.name || 'Secretaria',
+        reason: emitReason.trim() || 'Saída autorizada pela secretaria',
+        guardianName: user?.name || undefined,
         schoolId: activeSchoolId,
       });
 
@@ -337,6 +355,16 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
   const approvedCount = logs.filter((l) => l.result === 'LIBERADO').length;
   const refusedCount = logs.filter((l) => l.result === 'RECUSADO').length;
   const scannedStudent = scannedAuth?.students_payload?.[0];
+  const scannedUsable = !!scannedAuth && isPendingStatus(scannedAuth.status) && !scannedAuth.expired;
+  const scannedBlockedText = !scannedAuth || scannedUsable
+    ? ''
+    : scannedAuth.status === 'used' || scannedAuth.status === 'usado'
+      ? `Este código já foi usado${scannedAuth.validated_at ? ` em ${new Date(scannedAuth.validated_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}${scannedAuth.validated_by ? ` (${scannedAuth.validated_by})` : ''}.`
+      : scannedAuth.status === 'cancelled' || scannedAuth.status === 'cancelado'
+        ? 'Esta autorização foi cancelada. Não libere a saída.'
+        : scannedAuth.status === 'denied' || scannedAuth.status === 'recusado'
+          ? `Esta saída já foi recusada${scannedAuth.rejection_reason ? `: ${scannedAuth.rejection_reason}` : ''}.`
+          : 'Este código venceu. Peça à família para gerar outro.';
 
   return (
     <div className="space-y-6 text-left">
@@ -354,12 +382,18 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
         }
       />
 
+      {loadError && (
+        <Alert tone="danger" title="Algo não carregou">
+          {loadError}
+        </Alert>
+      )}
+
       <MetricStrip
         items={[
           { label: 'Saídas liberadas hoje', value: metrics.authorizedToday, icon: CheckCircle2, tone: 'success' },
           { label: 'Códigos aguardando', value: metrics.pendingTokens, icon: Clock, tone: metrics.pendingTokens > 0 ? 'warning' : 'neutral', hint: 'Ainda não passaram na portaria' },
           { label: 'Saídas recusadas hoje', value: metrics.refusedToday, icon: XCircle, tone: metrics.refusedToday > 0 ? 'danger' : 'neutral' },
-          { label: 'Posto atual', value: <span className="block truncate font-sans text-[16px] leading-tight">{portariaName}</span>, icon: Building2, hint: inspectorName },
+          { label: 'Posto atual', value: <span className="block truncate font-sans text-[16px] leading-tight">{portariaName || 'Nenhum posto'}</span>, icon: Building2, hint: inspectorName || undefined },
         ]}
       />
 
@@ -378,7 +412,7 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
                 ref={tokenInputRef}
                 autoComplete="off"
                 autoFocus
-                placeholder="EDU-2026-XXXX-XXXX"
+                placeholder="CLS-XXXX-XXXX"
                 value={inputToken}
                 onChange={(e) => {
                   setInputToken(e.target.value.toUpperCase());
@@ -486,22 +520,39 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
                         <span className="font-mono">{maskCpfDisplay(scannedAuth.retiree_cpf)}</span>
                       </InfoRow>
                       {scannedAuth.retiree_phone && <InfoRow label="Telefone">{scannedAuth.retiree_phone}</InfoRow>}
-                      <InfoRow label="Motivo">{scannedAuth.reason || 'Saída autorizada'}</InfoRow>
+                      {scannedAuth.reason && <InfoRow label="Motivo">{scannedAuth.reason}</InfoRow>}
+                      {scannedAuth.valid_until && <InfoRow label="Vale até">{formatValidUntil(scannedAuth.valid_until)}</InfoRow>}
+                      <InfoRow label="Autorizado por">{scannedAuth.issued_by_school ? 'Secretaria' : scannedAuth.guardian_name || 'Responsável'}</InfoRow>
                     </div>
+                    {scannedAuth.observations && (
+                      <p className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[13px] text-[var(--text-body)]">
+                        <strong>Observação da família:</strong> {scannedAuth.observations}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
 
+              {scannedBlockedText && (
+                <Alert tone="danger" title="Não libere a saída">
+                  {scannedBlockedText}
+                </Alert>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-4">
                 <Button variant="ghost" onClick={clearInspection} disabled={isProcessingAction}>
-                  Cancelar
+                  Fechar
                 </Button>
-                <Button variant="danger" icon={XCircle} onClick={() => setIsRejectModalOpen(true)} disabled={isProcessingAction}>
-                  Recusar saída
-                </Button>
-                <Button icon={CheckCircle2} onClick={handleApprovePickup} loading={isProcessingAction} style={{ background: '#127A4B', color: '#fff' }}>
-                  Liberar saída
-                </Button>
+                {scannedUsable && (
+                  <>
+                    <Button variant="danger" icon={XCircle} onClick={() => setIsRejectModalOpen(true)} disabled={isProcessingAction}>
+                      Recusar saída
+                    </Button>
+                    <Button icon={CheckCircle2} onClick={handleApprovePickup} loading={isProcessingAction} style={{ background: '#127A4B', color: '#fff' }}>
+                      Liberar saída
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -509,6 +560,69 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
           )}
         </Card>
       </div>
+
+      {/* Códigos aguardando */}
+      <Card padded={false} className="overflow-hidden">
+        <div className="p-5 pb-0 sm:p-6 sm:pb-0">
+          <CardHeader icon={Clock} title="Códigos aguardando" subtitle="Autorizações válidas que ainda não passaram na portaria" />
+        </div>
+        {pending.length === 0 ? (
+          <div className="p-5">
+            <EmptyState icon={Clock} title="Nenhum código aguardando" compact />
+          </div>
+        ) : (
+          <TableShell minWidth={820}>
+            <thead className="bg-[var(--bg-card-alt)]">
+              <tr>
+                <th className={thCls}>Código</th>
+                <th className={thCls}>Estudante</th>
+                <th className={thCls}>Quem vai buscar</th>
+                <th className={thCls}>Vale até</th>
+                <th className={thCls}>
+                  <span className="sr-only">Ações</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {pending.map((a) => (
+                <tr key={a.id} className="transition-colors hover:bg-[var(--bg-card-alt)]">
+                  <td className={cx(tdCls, 'font-mono font-semibold')}>{a.token_code}</td>
+                  <td className={tdCls}>
+                    <p className="font-semibold text-[var(--text-heading)]">{a.students_payload.map((s) => s.name).join(', ')}</p>
+                    {a.students_payload[0]?.grade && <p className="text-[12px] text-[var(--text-muted)]">{a.students_payload[0].grade}</p>}
+                  </td>
+                  <td className={tdCls}>
+                    <p className="text-[var(--text-heading)]">{a.retiree_name}</p>
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      {a.retiree_relationship || 'Responsável'} · <span className="font-mono">{maskCpfDisplay(a.retiree_cpf)}</span>
+                    </p>
+                  </td>
+                  <td className={cx(tdCls, 'whitespace-nowrap text-[13px]')}>{formatValidUntil(a.valid_until)}</td>
+                  <td className={cx(tdCls, 'text-right whitespace-nowrap')}>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={ScanLine}
+                        onClick={() => {
+                          setInputToken(a.token_code);
+                          handleSearchToken(undefined, a.token_code);
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                      >
+                        Conferir
+                      </Button>
+                      <Button size="sm" variant="ghost" icon={Trash2} onClick={() => setCancelTarget(a)}>
+                        Cancelar
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </TableShell>
+        )}
+      </Card>
 
       {/* Histórico */}
       <Card padded={false} className="overflow-hidden">
@@ -771,6 +885,18 @@ export function AdminGateQRCode({ selectedUnit: propUnit }: AdminGateQRCodeProps
           </form>
         )}
       </Modal>
+
+      <ConfirmModal
+        open={!!cancelTarget}
+        onClose={() => !isCancelling && setCancelTarget(null)}
+        onConfirm={handleCancelAuthorization}
+        loading={isCancelling}
+        title="Cancelar autorização?"
+        confirmLabel="Cancelar autorização"
+        icon={XCircle}
+      >
+        O código <strong className="font-mono">{cancelTarget?.token_code}</strong> deixa de valer. {cancelTarget?.retiree_name} não poderá buscar com ele.
+      </ConfirmModal>
 
       <ConfirmModal
         open={confirmPurge}

@@ -183,6 +183,12 @@ export function ConvocacoesTab({
   const mounted = useRef(true);
   useEffect(() => () => void (mounted.current = false), []);
 
+  // nome da escola chega depois (carregado do cadastro): atualiza a pauta se ninguém editou
+  useEffect(() => {
+    if (!agendaEdited) setAgenda(selectedModel.defaultAgenda(targetLabelFor(audience), schoolName));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schoolName]);
+
   const reach = useReach(students, audience);
   const reachText = reachLabel(reach.count, audience, ['família', 'famílias']);
 

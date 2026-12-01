@@ -36,9 +36,7 @@ const MONTHS = [
   { num: 12, short: 'Dez', long: 'dezembro' },
 ];
 
-/** Ano atual, dois para trás e um para frente */
 const THIS_YEAR = new Date().getFullYear();
-const AVAILABLE_YEARS = [THIS_YEAR - 2, THIS_YEAR - 1, THIS_YEAR, THIS_YEAR + 1];
 
 export interface CardapioPanelProps {
   initialMonth?: number;
@@ -60,7 +58,8 @@ export const CardapioPanel: React.FC<CardapioPanelProps> = ({
   const { profile, user } = useAuth();
   const { currentOrganizationId } = usePlatform();
 
-  const activeOrgId = organizationId || profile?.organization_id || currentOrganizationId || null;
+  // a escola certa é conferida no serviço (o código da unidade não serve)
+  const activeOrgId = organizationId || profile?.organization_id || currentOrganizationId || undefined;
   const activeSchoolId = schoolId || profile?.school_id || (user as any)?.school_id || undefined;
 
   const [selectedYear, setSelectedYear] = useState<number>(initialYear);
@@ -148,12 +147,6 @@ export const CardapioPanel: React.FC<CardapioPanelProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    if (!activeOrgId) {
-      showToast('Não identificamos a escola. Entre de novo no painel e tente outra vez.', 'danger');
-      if (e.target) e.target.value = '';
-      return;
-    }
-
     setIsUploading(true);
     const monthName = monthInfo.short.toUpperCase();
 
@@ -234,25 +227,31 @@ export const CardapioPanel: React.FC<CardapioPanelProps> = ({
       >
         {/* Ano + meses */}
         <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-5 md:flex-row md:items-center md:justify-between">
-          <div role="radiogroup" aria-label="Ano" className="inline-flex w-max rounded-full border border-[var(--border)] bg-[var(--bg-card-alt)] p-1">
-            {AVAILABLE_YEARS.map((year) => {
-              const active = selectedYear === year;
-              return (
-                <button
-                  key={year}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => setSelectedYear(year)}
-                  className={cx(
-                    'h-8 rounded-full px-3.5 text-[13px] font-semibold tabular-nums transition-colors',
-                    active ? 'bg-[var(--bg-card)] text-[var(--text-heading)] shadow-[0_1px_3px_rgba(16,24,40,0.12)]' : 'text-[var(--text-muted)] hover:text-[var(--text-heading)]',
-                  )}
-                >
-                  {year}
-                </button>
-              );
-            })}
+          {/* Ano letivo: qualquer ano */}
+          <div className="inline-flex w-max items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-card-alt)] p-1">
+            <ToolButton icon={ChevronLeft} label="Ano anterior" onClick={() => setSelectedYear((y) => y - 1)} />
+            <label className="flex items-center gap-1.5 px-1 text-[13px] text-[var(--text-muted)]">
+              Ano letivo
+              <input
+                type="number"
+                inputMode="numeric"
+                min={2000}
+                max={2100}
+                value={selectedYear}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v >= 2000 && v <= 2100) setSelectedYear(v);
+                }}
+                className="h-8 w-[72px] rounded-full border border-[var(--border)] bg-[var(--bg-card)] text-center text-[13px] font-semibold tabular-nums text-[var(--text-heading)]"
+                aria-label="Ano letivo"
+              />
+            </label>
+            <ToolButton icon={ChevronRight} label="Próximo ano" onClick={() => setSelectedYear((y) => y + 1)} />
+            {selectedYear !== THIS_YEAR && (
+              <button type="button" onClick={() => setSelectedYear(THIS_YEAR)} className="h-8 rounded-full px-3 text-[12px] font-semibold text-[var(--accent)] hover:underline">
+                Ano atual
+              </button>
+            )}
           </div>
 
           <div role="radiogroup" aria-label="Mês" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 md:pb-0">

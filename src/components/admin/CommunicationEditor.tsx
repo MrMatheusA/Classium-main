@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { initialSchoolTemplates, SchoolTemplate } from '../../data/comunicacaoTemplates';
 import { usePlatform } from '../../context/PlatformContext';
+import { supabase } from '../../lib/supabase';
 import { documentTemplateService, GeneratedDocumentRecord } from '../../services/documentTemplateService';
 import { generateRifaPages } from '../../utils/generateRifaPages';
 import { usePrintRifas } from '../../hooks/usePrintRifas';
@@ -228,18 +229,19 @@ export function CommunicationEditor() {
   });
 
   // Cabeçalho Premium Config
+  // Cabeçalho: começa vazio e é preenchido com os dados reais da escola (ver useEffect abaixo)
   const [headerConfig, setHeaderConfig] = useState({
-    logo: 'https://images.unsplash.com/photo-1594608661623-aa0bd3a69d98?auto=format&fit=crop&q=80&w=150',
-    brasao: 'https://images.unsplash.com/photo-1599305090598-fe179d501227?auto=format&fit=crop&q=80&w=100',
-    schoolName: 'ESCOLA MUNICIPAL PROFESSORA MARIA APARECIDA',
-    secretariat: 'SECRETARIA MUNICIPAL DE EDUCAÇÃO',
-    municipality: 'PREFEITURA MUNICIPAL DE CLASSIUM',
-    address: 'Av. das Flores, 450 - Bairro das Américas',
-    phone: '(11) 4567-8900',
-    email: 'secretaria@maria-aparecida.edu.br',
-    site: 'www.em-maria-aparecida.edu.br',
-    logoVisible: true,
-    brasaoVisible: true,
+    logo: '',
+    brasao: '',
+    schoolName: '',
+    secretariat: '',
+    municipality: '',
+    address: '',
+    phone: '',
+    email: '',
+    site: '',
+    logoVisible: false,
+    brasaoVisible: false,
     schoolNameVisible: true,
     secretariatVisible: true,
     municipalityVisible: true,
@@ -251,7 +253,7 @@ export function CommunicationEditor() {
 
   // Rodapé Config
   const [footerConfig, setFooterConfig] = useState({
-    text: 'Documento emitido eletronicamente pela Plataforma Classium • Autenticidade verificável via QR Code.',
+    text: '',
     showDate: true,
     showPageNumber: true,
     showCredit: true,
@@ -298,10 +300,10 @@ export function CommunicationEditor() {
     prize: 'Uma airfry',
     date: '18 de Dezembro de 2026, às 18:00h',
     color: '#E57182',
-    pixKey: 'pix-arrecadacao@escola.edu.br',
-    sponsors: 'Farmácia Popular • Mercado São José',
+    pixKey: '',
+    sponsors: '',
     quantity: 1000,
-    logoUrl: 'https://images.unsplash.com/photo-1594608661623-aa0bd3a69d98?auto=format&fit=crop&q=80&w=200',
+    logoUrl: '',
     selectedArtTemplate: 'Solidário',
     sales: {} as { [num: string]: { name: string; phone: string; seller: string; sold: boolean } },
     auditId: 'EDU-RIFA-2026-X9A7',
@@ -419,6 +421,55 @@ export function CommunicationEditor() {
     loadAudience();
   }, []);
 
+  // Dados reais da escola de quem está logado (nome, endereço, contato, logo)
+  const [schoolReady, setSchoolReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const { data } = await supabase.rpc('classium_school_header');
+        if (!alive || !data?.success) return;
+        const o: any = data.organization || {};
+        const sc: any = data.school || {};
+        const pick = (...vals: any[]) => {
+          for (const v of vals) if (typeof v === 'string' && v.trim()) return v.trim();
+          return '';
+        };
+        const address = pick(
+          o.full_address,
+          sc.full_address,
+          [pick(o.street, o.address_street, o.logradouro), pick(o.number, o.address_number, o.numero), pick(o.neighborhood, o.bairro), pick(o.city, o.cidade)]
+            .filter(Boolean)
+            .join(', '),
+          typeof o.address === 'string' ? o.address : '',
+          typeof sc.address === 'string' ? sc.address : '',
+        );
+        const logo = pick(o.logo_url, o.logo, sc.logo_url, sc.logo);
+        setHeaderConfig((prev) => ({
+          ...prev,
+          schoolName: pick(o.trade_name, o.name, sc.name),
+          address,
+          phone: pick(o.phone, o.telefone, sc.phone),
+          email: pick(o.email, o.contact_email, sc.email),
+          site: pick(o.website, o.site, sc.website),
+          secretariat: pick(o.secretariat, sc.secretariat),
+          municipality: pick(o.municipality, sc.municipality),
+          logo,
+          logoVisible: !!logo,
+        }));
+        if (logo) setRifaState((prev) => (prev.logoUrl ? prev : { ...prev, logoUrl: logo }));
+      } catch {
+        /* sem dados da escola: os campos ficam em branco para preencher à mão */
+      } finally {
+        if (alive) setSchoolReady(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const schoolName = headerConfig.schoolName;
+
   useEffect(() => {
     if (activeTab === 'config' || editorSubTab === 'config') {
       loadAudience();
@@ -500,8 +551,9 @@ export function CommunicationEditor() {
       );
 
   const insertImage = () => {
-    const url = prompt('Digite a URL da imagem (ou deixe em branco para usar uma imagem de modelo do Classium):');
-    const imageUrl = url || 'https://images.unsplash.com/photo-1427504494785-3a9ca7044f45?auto=format&fit=crop&q=80&w=350';
+    const url = prompt('Cole o endereço (link) da imagem:');
+    const imageUrl = (url || '').trim();
+    if (!imageUrl) return;
     const imgHtml = `<img src="${imageUrl}" alt="Imagem do Comunicado" class="max-w-xs mx-auto rounded-xl my-4 border border-[var(--border)] shadow-sm" style="display: block; margin: 16px auto;" />`;
     executeCommand('insertHTML', imgHtml);
   };
@@ -571,7 +623,7 @@ export function CommunicationEditor() {
 
   const handlePdfExport = () => {
     const originalTitle = document.title;
-    document.title = `EducaMais_Comunicado_${docState.subject.replace(/\s+/g, '_')}`;
+    document.title = `Comunicado_${docState.subject.replace(/\s+/g, '_')}`;
     window.print();
     document.title = originalTitle;
   };
@@ -591,8 +643,8 @@ export function CommunicationEditor() {
       </head>
       <body>
         <div style="text-align: center; margin-bottom: 40px;">
-          <p style="font-weight: bold; font-size: 12pt; margin: 0;">${headerConfig.municipality}</p>
-          <p style="font-weight: bold; font-size: 10pt; margin: 0;">${headerConfig.secretariat}</p>
+          ${headerConfig.municipality ? `<p style="font-weight: bold; font-size: 12pt; margin: 0;">${headerConfig.municipality}</p>` : ''}
+          ${headerConfig.secretariat ? `<p style="font-weight: bold; font-size: 10pt; margin: 0;">${headerConfig.secretariat}</p>` : ''}
           <p style="font-weight: bold; font-size: 12pt; margin: 0; color: #2d3748;">${headerConfig.schoolName}</p>
         </div>
         
@@ -609,9 +661,7 @@ export function CommunicationEditor() {
           <p style="margin: 0; color: #4a5568;">${docState.signatureRole}</p>
         </div>
         
-        <div class="footer">
-          <p>${footerConfig.text}</p>
-        </div>
+        ${footerConfig.text ? `<div class="footer"><p>${footerConfig.text}</p></div>` : ''}
       </body>
       </html>
     `;
@@ -619,7 +669,7 @@ export function CommunicationEditor() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `EducaMais_Comunicado_${docState.subject.replace(/\s+/g, '_') || 'documento'}.doc`;
+    a.download = `Comunicado_${docState.subject.replace(/\s+/g, '_') || 'documento'}.doc`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -762,8 +812,8 @@ export function CommunicationEditor() {
     const isCritical = template.category === 'Disciplina e Notificações' || template.category === 'Disciplina' || template.subject.toLowerCase().includes('advertência') || template.type === 'Convocação';
     setHeaderConfig(prev => ({
       ...prev,
-      brasaoVisible: true,
-      logoVisible: true,
+      brasaoVisible: !!prev.brasao,
+      logoVisible: !!prev.logo,
       schoolNameVisible: true,
       secretariatVisible: isCritical,
       municipalityVisible: isCritical,
@@ -861,7 +911,7 @@ export function CommunicationEditor() {
       observations: 'Insira observações complementares aqui se desejar...',
       closing: 'Atenciosamente,',
       signatureName: 'Direção Escolar',
-      signatureRole: 'Escola Municipal Maria Aparecida',
+      signatureRole: schoolName,
       actions: [],
     };
     setSelectedTemplate(blankTemplate);
@@ -895,19 +945,30 @@ export function CommunicationEditor() {
   };
 
   const insertSchoolSeal = () => {
+    const sealImg = headerConfig.brasao || headerConfig.logo;
+    if (!sealImg) {
+      setAiSuccessMessage('A escola ainda não tem logotipo ou brasão cadastrado.');
+      setTimeout(() => setAiSuccessMessage(''), 4000);
+      return;
+    }
     const sealHtml = `
       <div class="my-3 text-center" contenteditable="false" style="display: block; margin: 12px auto; text-align: center;">
-        <img src="https://images.unsplash.com/photo-1599305090598-fe179d501227?auto=format&fit=crop&q=80&w=120" alt="Selo Oficial" class="mx-auto w-16 h-16 object-contain inline-block" />
-        <p class="text-[9px] text-[var(--text-muted)] font-bold uppercase mt-1">SELO OFICIAL DE REGULARIDADE</p>
+        <img src="${sealImg}" alt="Selo da escola" class="mx-auto w-16 h-16 object-contain inline-block" />
+        <p class="text-[9px] text-[var(--text-muted)] font-bold uppercase mt-1">${headerConfig.schoolName}</p>
       </div>
     `;
     executeCommand('insertHTML', sealHtml);
   };
 
   const insertSchoolLogo = () => {
+    if (!headerConfig.logo) {
+      setAiSuccessMessage('A escola ainda não tem logotipo cadastrado. Cadastre em Configurações › Escola.');
+      setTimeout(() => setAiSuccessMessage(''), 4000);
+      return;
+    }
     const logoHtml = `
       <div class="my-3 text-center" contenteditable="false" style="display: block; margin: 12px auto; text-align: center;">
-        <img src="https://images.unsplash.com/photo-1594608661623-aa0bd3a69d98?auto=format&fit=crop&q=80&w=120" alt="Logotipo" class="mx-auto w-20 h-20 object-contain inline-block" />
+        <img src="${headerConfig.logo}" alt="Logotipo" class="mx-auto w-20 h-20 object-contain inline-block" />
       </div>
     `;
     executeCommand('insertHTML', logoHtml);
@@ -916,9 +977,10 @@ export function CommunicationEditor() {
   const insertDocHeader = () => {
     const headerHtml = `
       <div class="text-center border-b-2 border-[var(--border)] pb-2 mb-4 font-sans tracking-wide" contenteditable="false" style="text-align: center; border-bottom: 2px solid #1e293b; padding-bottom: 8px; margin-bottom: 16px;">
-        <h4 class="text-[10px] font-semibold text-[var(--text-body)] uppercase tracking-widest leading-none" style="margin: 0; padding: 0;">PREFEITURA MUNICIPAL DE SÃO PAULO</h4>
-        <h5 class="text-[9px] font-bold text-[var(--text-muted)] uppercase tracking-wider leading-none" style="margin: 4px 0 0 0; padding: 0;">SECRETARIA DE EDUCAÇÃO E CULTURA</h5>
-        <h3 class="text-[12px] font-semibold text-[var(--text-heading)] uppercase mt-1" style="margin: 6px 0 0 0; padding: 0;">CLASSIUM BRASIL - UNIDADE PEDAGÓGICA</h3>
+        ${headerConfig.municipality ? `<h4 class="text-[10px] font-semibold text-[var(--text-body)] uppercase tracking-widest leading-none" style="margin: 0; padding: 0;">${headerConfig.municipality}</h4>` : ''}
+        ${headerConfig.secretariat ? `<h5 class="text-[9px] font-bold text-[var(--text-muted)] uppercase tracking-wider leading-none" style="margin: 4px 0 0 0; padding: 0;">${headerConfig.secretariat}</h5>` : ''}
+        <h3 class="text-[12px] font-semibold text-[var(--text-heading)] uppercase mt-1" style="margin: 6px 0 0 0; padding: 0;">${headerConfig.schoolName}</h3>
+        ${[headerConfig.address, headerConfig.phone].filter(Boolean).length ? `<p style="margin: 4px 0 0 0; font-size: 9px; color: #64748b;">${[headerConfig.address, headerConfig.phone].filter(Boolean).join(' · ')}</p>` : ''}
       </div>
     `;
     executeCommand('insertHTML', headerHtml);
@@ -927,8 +989,8 @@ export function CommunicationEditor() {
   const insertDocFooter = () => {
     const footerHtml = `
       <div class="text-center text-[9px] text-[var(--text-muted)] mt-8 pt-2 border-t border-[var(--border)]" contenteditable="false" style="text-align: center; border-top: 1px solid #e2e8f0; padding-top: 8px; margin-top: 32px; color: #94a3b8; font-size: 9px;">
-        <p style="margin: 0;">Este documento é confidencial, registrado digitalmente e em conformidade com as diretrizes da Lei Geral de Proteção de Dados (LGPD).</p>
-        <p class="font-bold text-[8px]" style="margin: 4px 0 0 0; font-weight: bold; font-size: 8px;">ID ÚNICO DE REGISTRO: REG-${Math.random().toString(36).substr(2, 9).toUpperCase()}</p>
+        <p style="margin: 0; font-weight: bold;">${headerConfig.schoolName}</p>
+        ${[headerConfig.address, headerConfig.phone, headerConfig.email].filter(Boolean).length ? `<p style="margin: 4px 0 0 0;">${[headerConfig.address, headerConfig.phone, headerConfig.email].filter(Boolean).join(' · ')}</p>` : ''}
       </div>
     `;
     executeCommand('insertHTML', footerHtml);
@@ -991,7 +1053,7 @@ export function CommunicationEditor() {
         observations: generatedDoc.observations || '',
         closing: generatedDoc.closing || 'Atenciosamente,',
         signatureName: generatedDoc.signatureName || 'Direção Escolar',
-        signatureRole: generatedDoc.signatureRole || 'Escola Municipal Maria Aparecida',
+        signatureRole: generatedDoc.signatureRole || schoolName,
       });
 
       setAiSuccessMessage(`Documento do tipo "${iaDocType}" gerado com sucesso! `);
@@ -1104,7 +1166,7 @@ export function CommunicationEditor() {
   const handleExportPNG = () => {
     const link = document.createElement('a');
     link.download = `rifa_educa_solidario_bilhete_${rifaActiveNumber}.png`;
-    link.href = rifaState.logoUrl || 'https://images.unsplash.com/photo-1594608661623-aa0bd3a69d98?auto=format&fit=crop&q=80&w=600';
+    link.href = rifaState.logoUrl;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1115,7 +1177,7 @@ export function CommunicationEditor() {
   const handleExportJPEG = () => {
     const link = document.createElement('a');
     link.download = `rifa_educa_solidario_bilhete_${rifaActiveNumber}.jpg`;
-    link.href = rifaState.logoUrl || 'https://images.unsplash.com/photo-1594608661623-aa0bd3a69d98?auto=format&fit=crop&q=80&w=600';
+    link.href = rifaState.logoUrl;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1926,7 +1988,7 @@ export function CommunicationEditor() {
                                 <div>
                                   <span className="font-semibold text-[6.5px] uppercase tracking-wider text-[var(--text-muted)] block leading-none">Ação Escolar Beneficente</span>
                                   <h4 className="font-extrabold text-[var(--text-heading)] text-[9px] leading-tight pt-0.5 truncate">{rifaState.title}</h4>
-                                  <span className="text-[6.5px] text-[var(--text-muted)] block leading-none pt-0.5 truncate">{headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'}</span>
+                                  <span className="text-[6.5px] text-[var(--text-muted)] block leading-none pt-0.5 truncate">{schoolName}</span>
                                 </div>
                                 <span className="bg-[var(--bg-card)] text-[var(--text-heading)] font-mono font-semibold px-1.5 py-0.5 rounded text-[8px] shrink-0">Nº {numStr}</span>
                               </div>
@@ -2198,60 +2260,60 @@ export function CommunicationEditor() {
       {/* 1. COMUNICADO URGENTE */}
       {activeTab === 'urgente' && (
         <div className="w-full">
-          <ComunicadoUrgenteTab
+          {!schoolReady ? <SchoolLoading /> : <ComunicadoUrgenteTab
             realStudents={realStudents}
             realClasses={realClasses}
-            schoolName={headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'}
+            schoolName={schoolName}
             senderName={docState.signatureName || 'Coordenação Escolar'}
             senderRole={docState.signatureRole || 'Direção'}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
-          />
+          />}
         </div>
       )}
 
       {/* 2. ASSINATURAS */}
       {activeTab === 'assinaturas' && (
         <div className="w-full">
-          <AssinaturasTab
+          {!schoolReady ? <SchoolLoading /> : <AssinaturasTab
             realStudents={realStudents}
             realClasses={realClasses}
-            schoolName={headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'}
+            schoolName={schoolName}
             senderName={docState.signatureName || 'Secretaria Escolar'}
             senderRole={docState.signatureRole || 'Direção'}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
-          />
+          />}
         </div>
       )}
 
       {/* 3. CONVOCAÇÕES */}
       {activeTab === 'convocacoes' && (
         <div className="w-full">
-          <ConvocacoesTab
+          {!schoolReady ? <SchoolLoading /> : <ConvocacoesTab
             realStudents={realStudents}
             realClasses={realClasses}
-            schoolName={headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'}
+            schoolName={schoolName}
             senderName={docState.signatureName || 'Equipe Pedagógica'}
             senderRole={docState.signatureRole || 'Coordenação'}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
-          />
+          />}
         </div>
       )}
 
       {/* 4. INFORMATIVOS GERAIS */}
       {activeTab === 'informativos' && (
         <div className="w-full">
-          <InformativosTab
+          {!schoolReady ? <SchoolLoading /> : <InformativosTab
             realStudents={realStudents}
             realClasses={realClasses}
-            schoolName={headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'}
+            schoolName={schoolName}
             senderName={docState.signatureName || 'Gestão Escolar'}
             senderRole={docState.signatureRole || 'Direção'}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
-          />
+          />}
         </div>
       )}
 
@@ -2292,12 +2354,20 @@ export function CommunicationEditor() {
           totalQuantity: rifaState.quantity,
           showCropLines: rifaShowCropLines,
           showFoldMarks: rifaShowFoldMarks,
-          schoolName: headerConfig?.schoolName || 'Escola Municipal Vereador José Ferreira de Aguiar'
+          schoolName: schoolName
         }}
         rifasPorFolha={rifasPorFolha}
         paperFormat={rifaPaperFormat}
       />
       )}
+    </div>
+  );
+}
+function SchoolLoading() {
+  return (
+    <div className="flex items-center justify-center gap-3 rounded-[22px] border border-[var(--border)] bg-[var(--bg-card)] p-10 text-[14px] text-[var(--text-muted)]">
+      <RefreshCw className="h-4 w-4 animate-spin" />
+      Carregando os dados da escola…
     </div>
   );
 }

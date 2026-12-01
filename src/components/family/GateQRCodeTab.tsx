@@ -1,258 +1,302 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { 
-  ShieldCheck, QrCode, Plus, Clock, CheckCircle, XCircle, Copy, Check, 
-  Trash2, AlertCircle, User, Phone, Calendar, Sparkles, Filter, Package, Loader2, RefreshCw, X, Eye
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  CheckCircle,
+  Clock,
+  Copy,
+  Loader2,
+  Package,
+  Plus,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+  XCircle,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import QRCode from 'qrcode';
 import { RealtimeSyncBadge } from '../common/RealtimeSyncBadge';
 import { supabase } from '../../lib/supabase';
-import { 
-  AccessControlService, 
-  PickupAuthorizationData, 
-  maskCpfDisplay 
+import {
+  AccessControlService,
+  PickupAuthorizationData,
+  formatValidUntil,
+  isPendingStatus,
+  maskCpfDisplay,
 } from '../../services/accessControlService';
 import { playNotificationChime } from '../../utils/audioNotification';
 
-export interface LinkedStudentOption {
+interface ChildOption {
   id: string;
   name: string;
   grade: string;
-  photoUrl: string;
-  schoolId?: string;
+  organizationId: string;
+}
+
+const RELATIONS = [
+  { value: 'Pai/Mãe', label: 'Pai / mãe' },
+  { value: 'Avô/Avó', label: 'Avô / avó' },
+  { value: 'Tio/Tia', label: 'Tio / tia' },
+  { value: 'Irmão/Irmã maior de idade', label: 'Irmão / irmã maior de idade' },
+  { value: 'Transporte escolar', label: 'Transporte escolar / motorista' },
+  { value: 'Outra pessoa autorizada', label: 'Outra pessoa autorizada' },
+];
+
+function maskCPF(v: string) {
+  const d = v.replace(/\D/g, '').slice(0, 11);
+  return d
+    .replace(/^(\d{3})(\d)/, '$1.$2')
+    .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/\.(\d{3})(\d)/, '.$1-$2');
+}
+
+function isValidCPF(v: string) {
+  const c = v.replace(/\D/g, '');
+  if (c.length !== 11 || /^(\d)\1{10}$/.test(c)) return false;
+  const calc = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(c[i]) * (len + 1 - i);
+    const r = (sum * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return calc(9) === Number(c[9]) && calc(10) === Number(c[10]);
+}
+
+function maskPhone(value: string) {
+  const raw = value.replace(/\D/g, '').slice(0, 11);
+  if (raw.length <= 2) return raw;
+  if (raw.length <= 6) return `(${raw.slice(0, 2)}) ${raw.slice(2)}`;
+  if (raw.length <= 10) return `(${raw.slice(0, 2)}) ${raw.slice(2, 6)}-${raw.slice(6)}`;
+  return `(${raw.slice(0, 2)}) ${raw.slice(2, 7)}-${raw.slice(7)}`;
+}
+
+function todayLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function statusInfo(a: PickupAuthorizationData) {
+  if (a.status === 'used' || a.status === 'usado') return { label: 'Saída feita', cls: 'bg-emerald-50 text-emerald-800 border-emerald-300' };
+  if (a.status === 'denied' || a.status === 'recusado') return { label: 'Recusada na portaria', cls: 'bg-rose-50 text-rose-800 border-rose-300' };
+  if (a.status === 'cancelled' || a.status === 'cancelado') return { label: 'Cancelada', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+  if (a.expired) return { label: 'Venceu sem uso', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+  return { label: 'Válida', cls: 'bg-emerald-50 text-emerald-800 border-emerald-300' };
+}
+
+function QrImage({ value, size = 220 }: { value: string; size?: number }) {
+  const [src, setSrc] = useState<string>('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    QRCode.toDataURL(value, { width: size, margin: 1, errorCorrectionLevel: 'M' })
+      .then((url: string) => alive && setSrc(url))
+      .catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [value, size]);
+  if (failed) return <p className="text-xs text-slate-500">Não foi possível desenhar o QR Code. Use o código abaixo.</p>;
+  if (!src) return <Loader2 className="w-8 h-8 animate-spin text-slate-400" />;
+  return <img src={src} width={size} height={size} alt={`QR Code do código ${value}`} className="rounded-xl" />;
 }
 
 export function GateQRCodeTab() {
-  const { currentFamilyStudent, familyStudents, user } = usePlatform();
-  const activeSchoolId = currentFamilyStudent?.schoolId || user?.schoolId || undefined;
+  const [children, setChildren] = useState<ChildOption[]>([]);
+  const [childrenLoaded, setChildrenLoaded] = useState(false);
 
-  // Authorizations State
   const [authorizations, setAuthorizations] = useState<PickupAuthorizationData[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
-  // Real Linked Students
-  const [linkedStudents, setLinkedStudents] = useState<LinkedStudentOption[]>([]);
-  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  // formulário
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [retireeName, setRetireeName] = useState('');
+  const [retireeCpf, setRetireeCpf] = useState('');
+  const [retireePhone, setRetireePhone] = useState('');
+  const [retireeRelationship, setRetireeRelationship] = useState(RELATIONS[0].value);
+  const [authDate, setAuthDate] = useState(todayLocal());
+  const [authTimeEnd, setAuthTimeEnd] = useState('18:00');
+  const [reason, setReason] = useState('');
+  const [observations, setObservations] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Create Modal State
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
-  const [retireeName, setRetireeName] = useState<string>('');
-  const [retireeCpf, setRetireeCpf] = useState<string>('');
-  const [retireePhone, setRetireePhone] = useState<string>('(11) 98765-4321');
-  const [retireeRelationship, setRetireeRelationship] = useState<string>('Pai/Mãe');
-  const [authDate, setAuthDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [authTimeWindowEnd, setAuthTimeWindowEnd] = useState<string>('17:30');
-  const [reason, setReason] = useState<string>('Saída Regular Autorizada');
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [detailAuth, setDetailAuth] = useState<PickupAuthorizationData | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<PickupAuthorizationData | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
 
-  // Details Modal
-  const [selectedDetailAuth, setSelectedDetailAuth] = useState<PickupAuthorizationData | null>(null);
+  const [toast, setToast] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const showToast = (text: string, type: 'success' | 'info' | 'error' = 'success') => setToast({ text, type });
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
-  // Feedback Toast
-  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
-
-  const showToast = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
-    setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 4000);
-  };
-
-  // 1. Fetch Real Linked Students
-  const fetchLinkedStudents = useCallback(async () => {
-    try {
-      const { data: linkedData } = await supabase
-        .from('student_guardians')
-        .select(`
-          student_id,
-          guardian_name,
-          guardian_phone,
-          students (
-            id,
-            name,
-            full_name,
-            room,
-            photo_url,
-            avatar_url,
-            school_id,
-            classes ( name )
-          )
-        `);
-
-      if (linkedData && linkedData.length > 0) {
-        const mapped: LinkedStudentOption[] = linkedData
-          .filter((item: any) => item.students)
-          .map((item: any) => ({
-            id: item.students.id,
-            name: item.students.full_name || item.students.name || 'Estudante',
-            grade: item.students.room || item.students.classes?.name || '7º Ano A',
-            photoUrl: item.students.photo_url || item.students.avatar_url || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=200',
-            schoolId: item.students.school_id || activeSchoolId
-          }));
-
-        const unique = Array.from(new Map(mapped.map(s => [s.id, s])).values());
-        if (unique.length > 0) {
-          setLinkedStudents(unique);
-          setSelectedStudentId(unique[0].id);
-        }
-      } else if (familyStudents && familyStudents.length > 0) {
-        const mapped = familyStudents.map(s => ({
-          id: s.id,
-          name: s.name,
-          grade: s.grade,
-          photoUrl: s.avatarUrl || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=200',
-          schoolId: s.schoolId || activeSchoolId
+  // filhos vinculados
+  useEffect(() => {
+    let alive = true;
+    supabase
+      .rpc('classium_family_my_students')
+      .then(({ data }) => {
+        if (!alive) return;
+        const list: ChildOption[] = (Array.isArray(data) ? data : []).map((k: any) => ({
+          id: k.student_id || k.id,
+          name: k.full_name || k.name || 'Estudante',
+          grade: k.class_name || k.grade || '',
+          organizationId: k.school_id || k.organization_id || '',
         }));
-        setLinkedStudents(mapped);
-        setSelectedStudentId(mapped[0]?.id || '');
-      } else if (currentFamilyStudent) {
-        setLinkedStudents([{
-          id: currentFamilyStudent.id,
-          name: currentFamilyStudent.name,
-          grade: currentFamilyStudent.grade,
-          photoUrl: currentFamilyStudent.avatarUrl || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=200',
-          schoolId: currentFamilyStudent.schoolId || activeSchoolId
-        }]);
-        setSelectedStudentId(currentFamilyStudent.id);
-      }
-    } catch (err) {
-      console.warn('Erro ao carregar estudantes vinculados:', err);
-    }
-  }, [familyStudents, currentFamilyStudent, activeSchoolId]);
+        setChildren(list);
+        setChildrenLoaded(true);
+      })
+      .then(undefined, () => alive && setChildrenLoaded(true));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
-  // 2. Fetch Authorizations
   const fetchAuthorizations = useCallback(async () => {
+    setIsSyncing(true);
+    setLoadError(null);
     try {
-      setIsSyncing(true);
-      const authList = await AccessControlService.getAuthorizations(activeSchoolId);
-      setAuthorizations(authList);
-    } catch (err) {
-      console.warn('Erro ao carregar autorizações da família:', err);
+      setAuthorizations(await AccessControlService.getMyFamilyAuthorizations());
+    } catch (err: any) {
+      setLoadError(err?.message || 'Não foi possível carregar as autorizações.');
     } finally {
       setIsSyncing(false);
       setIsLoading(false);
     }
-  }, [activeSchoolId]);
+  }, []);
 
   useEffect(() => {
-    fetchLinkedStudents();
     fetchAuthorizations();
-  }, [fetchLinkedStudents, fetchAuthorizations]);
-
-  // 3. Realtime Subscription
-  useEffect(() => {
-    const unsub = AccessControlService.subscribeToGateChanges(() => {
-      fetchAuthorizations();
-    }, activeSchoolId);
-
+    const unsub = AccessControlService.subscribeToGateChanges(() => fetchAuthorizations());
     return () => unsub();
-  }, [fetchAuthorizations, activeSchoolId]);
+  }, [fetchAuthorizations]);
 
-  // Copy token to clipboard
-  const handleCopyToken = (token: string) => {
-    navigator.clipboard.writeText(token);
-    setCopiedToken(token);
-    showToast('Código do token copiado com sucesso!', 'info');
-    setTimeout(() => setCopiedToken(null), 3000);
+  const active = useMemo(() => authorizations.filter((a) => isPendingStatus(a.status) && !a.expired), [authorizations]);
+  const past = useMemo(() => authorizations.filter((a) => !isPendingStatus(a.status) || a.expired), [authorizations]);
+
+  const openCreate = () => {
+    setFormError(null);
+    setSelectedIds(children.length === 1 ? [children[0].id] : []);
+    setRetireeName('');
+    setRetireeCpf('');
+    setRetireePhone('');
+    setRetireeRelationship(RELATIONS[0].value);
+    setAuthDate(todayLocal());
+    setAuthTimeEnd('18:00');
+    setReason('');
+    setObservations('');
+    setIsCreateOpen(true);
   };
 
-  // Submit new authorization
-  const handleCreateAuthSubmit = async (e: React.FormEvent) => {
+  const toggleChild = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      const org = children.find((c) => c.id === id)?.organizationId;
+      // só irmãos da mesma escola no mesmo código
+      const sameSchool = prev.filter((x) => children.find((c) => c.id === x)?.organizationId === org);
+      return [...sameSchool, id];
+    });
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudentId || !retireeName.trim()) {
-      showToast('Preencha os campos obrigatórios do formulário.', 'error');
-      return;
-    }
+    if (isSubmitting) return;
+    if (selectedIds.length === 0) return setFormError('Escolha o estudante.');
+    if (retireeName.trim().split(/\s+/).length < 2) return setFormError('Informe o nome completo de quem vai buscar.');
+    if (!isValidCPF(retireeCpf)) return setFormError('Confira o CPF de quem vai buscar. A portaria confere no documento.');
+    const validUntil = new Date(`${authDate}T${authTimeEnd || '23:59'}:00`); // horário local do aparelho
+    if (Number.isNaN(validUntil.getTime())) return setFormError('Confira a data e o horário.');
+    if (validUntil.getTime() <= Date.now()) return setFormError('O horário limite já passou. Escolha um horário mais tarde.');
 
-    const stObj = linkedStudents.find(s => s.id === selectedStudentId) || linkedStudents[0];
-    if (!stObj) return;
-
+    setFormError(null);
     setIsSubmitting(true);
     try {
-      const validUntilISO = `${authDate}T${authTimeWindowEnd}:00.000Z`;
-
       const res = await AccessControlService.createAuthorization({
-        studentIds: [stObj.id],
-        studentsData: [{
-          id: stObj.id,
-          name: stObj.name,
-          grade: stObj.grade,
-          photoUrl: stObj.photoUrl
-        }],
-        retireeName,
+        studentIds: selectedIds,
+        retireeName: retireeName.trim(),
         retireeCpf,
         retireePhone,
         retireeRelationship,
-        authorizationDate: authDate,
-        validUntil: validUntilISO,
-        reason,
-        guardianName: user?.name || 'Responsável Titular',
-        schoolId: activeSchoolId
+        validUntil: validUntil.toISOString(),
+        reason: reason.trim() || undefined,
+        observations: observations.trim() || undefined,
       });
-
-      if (res.success) {
-        playNotificationChime('success');
-        showToast('Autorização de saída emitida com sucesso!', 'success');
-        setIsCreateModalOpen(false);
-        setRetireeName('');
-        setRetireeCpf('');
-        await fetchAuthorizations();
-      } else {
-        showToast(res.error || 'Falha ao emitir autorização.', 'error');
+      if (!res.success) {
+        setFormError(res.error || 'Não foi possível gerar a autorização.');
+        return;
       }
+      playNotificationChime('success');
+      setIsCreateOpen(false);
+      await fetchAuthorizations();
+      if (res.data) setDetailAuth(res.data);
+      showToast('Autorização gerada. Mostre o QR Code ou passe o código para quem vai buscar.');
     } catch (err: any) {
-      showToast(err.message || 'Erro durante a submissão.', 'error');
+      setFormError(err?.message || 'Não foi possível gerar a autorização.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Cancel authorization
-  const handleCancelAuth = async (id: string) => {
-    if (confirm('Deseja cancelar esta autorização de saída? O token deixará de ser aceito na portaria.')) {
-      const res = await AccessControlService.cancelAuthorization(id);
-      if (res.success) {
-        playNotificationChime('warning');
-        showToast('Autorização cancelada.', 'info');
-        await fetchAuthorizations();
-      } else {
-        showToast(res.error || 'Erro ao cancelar autorização.', 'error');
+  const confirmCancel = async () => {
+    if (!cancelTarget || isCancelling) return;
+    setIsCancelling(true);
+    try {
+      const res = await AccessControlService.cancelAuthorization(cancelTarget.id);
+      if (!res.success) {
+        showToast(res.error || 'Não foi possível cancelar.', 'error');
+        return;
       }
+      playNotificationChime('warning');
+      showToast('Autorização cancelada. O código não vale mais na portaria.', 'info');
+      setCancelTarget(null);
+      if (detailAuth?.id === cancelTarget.id) setDetailAuth(null);
+      await fetchAuthorizations();
+    } finally {
+      setIsCancelling(false);
     }
   };
 
-  const activeAuthorizations = useMemo(() => {
-    return authorizations.filter(a => a.status === 'pending' || a.status === 'ativo');
-  }, [authorizations]);
+  const copyToken = (token: string) => {
+    navigator.clipboard?.writeText(token).then(
+      () => {
+        setCopiedToken(token);
+        window.setTimeout(() => setCopiedToken(null), 2500);
+      },
+      () => showToast('Não foi possível copiar. Anote o código.', 'error'),
+    );
+  };
 
-  const pastAuthorizations = useMemo(() => {
-    return authorizations.filter(a => a.status !== 'pending' && a.status !== 'ativo');
-  }, [authorizations]);
+  const studentsLabel = (a: PickupAuthorizationData) => a.students_payload.map((s) => s.name).join(', ') || 'Estudante';
 
   return (
     <div className="space-y-6 text-left animate-fade-in">
-      
-      {/* TOAST FEEDBACK */}
-      {toastMessage && (
-        <div className={`p-4 rounded-2xl border shadow-lg flex items-center justify-between transition-all ${
-          toastMessage.type === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-950' :
-          toastMessage.type === 'error' ? 'bg-rose-50 border-rose-300 text-rose-950' :
-          'bg-blue-50 border-blue-300 text-blue-950'
-        }`}>
+      {toast && (
+        <div
+          role="status"
+          className={`p-4 rounded-2xl border shadow-sm flex items-center justify-between gap-3 ${
+            toast.type === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-950' : toast.type === 'error' ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-blue-50 border-blue-300 text-blue-950'
+          }`}
+        >
           <div className="flex items-center gap-3">
-            {toastMessage.type === 'success' ? <CheckCircle className="w-5 h-5 text-emerald-600" /> :
-             toastMessage.type === 'error' ? <AlertCircle className="w-5 h-5 text-rose-600" /> :
-             <Sparkles className="w-5 h-5 text-blue-600" />}
-            <span className="text-xs font-bold uppercase tracking-wider">{toastMessage.text}</span>
+            {toast.type === 'error' ? <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" /> : <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />}
+            <span className="text-sm font-semibold">{toast.text}</span>
           </div>
-          <button onClick={() => setToastMessage(null)} className="p-1 text-slate-500 hover:text-slate-800">
+          <button type="button" onClick={() => setToast(null)} aria-label="Fechar aviso" className="p-1 text-slate-500 hover:text-slate-800">
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* HEADER SECTION */}
       <div className="bg-white rounded-3xl p-6 border border-gray-200 shadow-sm space-y-6">
-        
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-gray-100">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-blue-50 flex items-center justify-center border border-blue-100 shadow-sm">
@@ -260,198 +304,164 @@ export function GateQRCodeTab() {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="font-serif text-lg font-bold text-oxford">Portaria Segura & QR Code</h3>
+                <h3 className="font-serif text-lg font-bold text-oxford">Autorização de saída</h3>
                 <RealtimeSyncBadge moduleName="Portal Família" />
               </div>
-              <p className="text-xs text-gray-500">
-                Emita autorizações digitais com QR Code e acompanhe em tempo real quem retira seus filhos na escola.
-              </p>
+              <p className="text-xs text-gray-500">Autorize outra pessoa a buscar seu filho. A portaria confere o código e o documento.</p>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => fetchAuthorizations()}
               disabled={isSyncing}
               className="p-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-2xl transition-all"
-              title="Atualizar lista"
+              aria-label="Atualizar lista"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-blue-900' : ''}`} />
             </button>
-
             <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="px-5 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold uppercase text-xs rounded-2xl transition-all shadow-md flex items-center gap-1.5 min-h-[42px]"
+              type="button"
+              onClick={openCreate}
+              disabled={!childrenLoaded || children.length === 0}
+              className="px-5 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs rounded-2xl transition-all shadow-md flex items-center gap-1.5 min-h-[42px] disabled:opacity-50"
             >
-              <Plus className="w-4 h-4" /> Nova Autorização de Saída
+              <Plus className="w-4 h-4" /> Nova autorização
             </button>
           </div>
         </div>
 
-        {/* ACTIVE AUTHORIZATIONS CARDS */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h4 className="font-serif text-base font-bold text-oxford flex items-center gap-2">
-              <span>Tokens e QR Codes Ativos</span>
-              <span className="text-xs bg-emerald-50 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-mono font-bold">
-                {activeAuthorizations.length} Ativos
-              </span>
-            </h4>
+        {childrenLoaded && children.length === 0 && (
+          <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-sm">
+            Nenhum estudante vinculado à sua conta. Vincule seu filho em “Estudantes” para gerar autorizações.
           </div>
+        )}
+
+        {/* Ativas */}
+        <section className="space-y-4">
+          <h4 className="font-serif text-base font-bold text-oxford flex items-center gap-2">
+            Válidas agora
+            <span className="text-xs bg-emerald-50 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-bold">{active.length}</span>
+          </h4>
 
           {isLoading ? (
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 text-blue-900 animate-spin mx-auto" />
-              <p className="text-xs font-semibold text-gray-500">Carregando autorizações vigentes...</p>
+              <p className="text-xs font-semibold text-gray-500">Carregando autorizações…</p>
             </div>
-          ) : activeAuthorizations.length > 0 ? (
+          ) : loadError ? (
+            <div className="py-10 text-center space-y-3">
+              <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
+              <p className="text-sm font-semibold text-slate-700">{loadError}</p>
+              <button type="button" onClick={() => fetchAuthorizations()} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                Tentar de novo
+              </button>
+            </div>
+          ) : active.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {activeAuthorizations.map(auth => {
-                const student = auth.students_payload?.[0] || { name: 'Aluno', grade: '7º Ano' };
-
-                return (
-                  <div
-                    key={auth.id}
-                    className="border-2 border-emerald-300 rounded-3xl p-5 bg-gradient-to-br from-emerald-50/40 via-white to-white shadow-sm flex flex-col justify-between space-y-4 hover:shadow-md transition-all relative overflow-hidden"
-                  >
-                    <div className="space-y-3">
-                      
-                      {/* Top Header: Badge & Actions */}
-                      <div className="flex justify-between items-start">
-                        <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300 flex items-center gap-1 shadow-sm">
-                          <Clock className="w-3 h-3 text-emerald-700 animate-pulse" /> Válido para Hoje
-                        </span>
-
-                        <button
-                          onClick={() => handleCancelAuth(auth.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
-                          title="Cancelar esta autorização"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      {/* Student Info */}
-                      <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 rounded-2xl bg-slate-100 overflow-hidden border border-slate-200 shrink-0">
-                          <img 
-                            src={student?.photo_url || (student as any)?.avatar_url || 'https://images.unsplash.com/photo-1544717305-2782549b5136?w=200'} 
-                            alt={student?.name || 'Aluno'}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        </div>
-                        <div className="overflow-hidden text-left">
-                          <p className="font-bold text-oxford text-sm truncate">{student?.name || 'Aluno'}</p>
-                          <p className="text-xs text-slate-500">{student?.grade || '7º Ano A'}</p>
-                        </div>
-                      </div>
-
-                      {/* Retirante Details */}
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-xs space-y-1 text-slate-800">
-                        <p className="text-[10px] font-bold text-slate-500 uppercase">Retirante Autorizado:</p>
-                        <p className="font-bold text-slate-900">{auth.retiree_name}</p>
-                        <p>Vínculo: <strong>{auth.retiree_relationship || 'Responsável'}</strong></p>
-                        <p>CPF: <span className="font-mono">{maskCpfDisplay(auth.retiree_cpf)}</span></p>
-                      </div>
-
-                      {/* Token Code Display Box */}
-                      <div className="p-3 bg-blue-900 text-white rounded-2xl flex items-center justify-between shadow-inner">
-                        <div>
-                          <p className="text-[9px] font-bold text-blue-200 uppercase tracking-wider">Código de Portaria</p>
-                          <p className="font-mono text-sm font-black tracking-wider">{auth.token_code}</p>
-                        </div>
-                        <button
-                          onClick={() => handleCopyToken(auth.token_code)}
-                          className="p-2 bg-blue-800 hover:bg-blue-700 text-white rounded-xl transition-all"
-                          title="Copiar código do token"
-                        >
-                          {copiedToken === auth.token_code ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
-                        </button>
-                      </div>
-
-                    </div>
-
-                    {/* Footer Date & Validity */}
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                      <span>Data: {auth.authorization_date}</span>
-                      <button
-                        onClick={() => setSelectedDetailAuth(auth)}
-                        className="text-blue-900 font-bold hover:underline flex items-center gap-1"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> Ver QR Code
+              {active.map((a) => (
+                <div key={a.id} className="border-2 border-emerald-300 rounded-3xl p-5 bg-white shadow-sm flex flex-col justify-between gap-4">
+                  <div className="space-y-3">
+                    <div className="flex justify-between items-start gap-2">
+                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300 flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-emerald-700" /> Vale até {formatValidUntil(a.valid_until)}
+                      </span>
+                      <button type="button" onClick={() => setCancelTarget(a)} className="p-1 text-slate-400 hover:text-rose-600 transition-colors" aria-label="Cancelar autorização">
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
 
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">Estudante</p>
+                      <p className="font-bold text-oxford text-sm">{studentsLabel(a)}</p>
+                      {a.students_payload[0]?.grade && <p className="text-xs text-slate-500">{a.students_payload[0].grade}</p>}
+                    </div>
+
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-xs space-y-1 text-slate-800">
+                      <p className="text-[11px] font-semibold text-slate-500">Quem vai buscar</p>
+                      <p className="font-bold text-slate-900">{a.retiree_name}</p>
+                      {a.retiree_relationship && <p>Vínculo: <strong>{a.retiree_relationship}</strong></p>}
+                      <p>CPF: <span className="tabular-nums">{maskCpfDisplay(a.retiree_cpf)}</span></p>
+                    </div>
+
+                    <div className="p-3 bg-blue-900 text-white rounded-2xl flex items-center justify-between">
+                      <div>
+                        <p className="text-[10px] font-semibold text-blue-200">Código da portaria</p>
+                        <p className="font-mono text-base font-black tracking-wider">{a.token_code}</p>
+                      </div>
+                      <button type="button" onClick={() => copyToken(a.token_code)} className="p-2 bg-blue-800 hover:bg-blue-700 rounded-xl" aria-label="Copiar código">
+                        {copiedToken === a.token_code ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
-                );
-              })}
+
+                  <button
+                    type="button"
+                    onClick={() => setDetailAuth(a)}
+                    className="w-full py-2.5 rounded-2xl border border-blue-900 text-blue-900 font-bold text-xs hover:bg-blue-50 flex items-center justify-center gap-1.5"
+                  >
+                    <QrCode className="w-4 h-4" /> Mostrar QR Code
+                  </button>
+                </div>
+              ))}
             </div>
           ) : (
             <div className="py-12 bg-slate-50 border border-slate-200 rounded-3xl text-center space-y-3 p-6">
               <Package className="w-10 h-10 text-slate-400 mx-auto" />
-              <p className="text-sm font-bold text-slate-800">Nenhuma autorização ativa no momento.</p>
+              <p className="text-sm font-bold text-slate-800">Nenhuma autorização válida agora.</p>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                Precisa que um parente ou responsável busque seu filho hoje? Clique em <strong>Nova Autorização de Saída</strong>.
+                Outra pessoa vai buscar seu filho? Toque em <strong>Nova autorização</strong>.
               </p>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* HISTORIC AUTHORIZATIONS SECTION */}
-        {pastAuthorizations.length > 0 && (
-          <div className="space-y-4 pt-6 border-t border-gray-100">
-            <h4 className="font-serif text-base font-bold text-oxford">Histórico de Autorizações Anteriores</h4>
-            
+        {/* Histórico */}
+        {past.length > 0 && (
+          <section className="space-y-4 pt-6 border-t border-gray-100">
+            <h4 className="font-serif text-base font-bold text-oxford">Autorizações anteriores</h4>
             <div className="overflow-x-auto border border-gray-200 rounded-2xl">
-              <table className="w-full text-left text-xs border-collapse">
+              <table className="w-full text-left text-xs border-collapse min-w-[640px]">
                 <thead>
-                  <tr className="bg-slate-50 text-slate-700 uppercase font-bold border-b border-gray-200">
+                  <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-gray-200">
                     <th className="p-3">Data</th>
                     <th className="p-3">Estudante</th>
-                    <th className="p-3">Retirante</th>
-                    <th className="p-3">Código</th>
-                    <th className="p-3">Portaria / Atendimento</th>
-                    <th className="p-3 text-center">Status</th>
+                    <th className="p-3">Quem buscou</th>
+                    <th className="p-3">Portaria</th>
+                    <th className="p-3 text-center">Situação</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {pastAuthorizations.map(auth => (
-                    <tr key={auth.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="p-3 text-slate-600 whitespace-nowrap">{auth.authorization_date}</td>
-                      <td className="p-3 font-bold text-slate-900">{auth.students_payload?.[0]?.name || 'Aluno'}</td>
-                      <td className="p-3 font-medium text-slate-800">{auth.retiree_name}</td>
-                      <td className="p-3 font-mono text-slate-600">{auth.token_code}</td>
-                      <td className="p-3 text-slate-600">
-                        {auth.validated_by ? `${auth.portaria_name || 'Portaria'} (por ${auth.validated_by})` : '—'}
-                      </td>
-                      <td className="p-3 text-center">
-                        <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] uppercase border shadow-sm ${
-                          auth.status === 'used' || auth.status === 'usado'
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : 'bg-slate-100 text-slate-700 border-slate-200'
-                        }`}>
-                          {auth.status === 'used' || auth.status === 'usado' ? 'Saída Concluída' : 'Cancelado / Expirado'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {past.map((a) => {
+                    const st = statusInfo(a);
+                    return (
+                      <tr key={a.id} className="hover:bg-slate-50/70">
+                        <td className="p-3 text-slate-600 whitespace-nowrap tabular-nums">{a.authorization_date}</td>
+                        <td className="p-3 font-bold text-slate-900">{studentsLabel(a)}</td>
+                        <td className="p-3 text-slate-800">{a.retiree_name}</td>
+                        <td className="p-3 text-slate-600">
+                          {a.validated_by ? `${a.portaria_name ? `${a.portaria_name} · ` : ''}${a.validated_by}` : '—'}
+                          {a.rejection_reason && <span className="block text-rose-700">Motivo: {a.rejection_reason}</span>}
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] border ${st.cls}`}>{st.label}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
         )}
-
       </div>
 
-      {/* MODAL: NOVA AUTORIZAÇÃO DE SAÍDA */}
-      {isCreateModalOpen && (
+      {/* Nova autorização */}
+      {isCreateOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 text-left space-y-5 border border-gray-200 shadow-2xl relative max-h-[90vh] overflow-y-auto">
-            <button
-              onClick={() => setIsCreateModalOpen(false)}
-              className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 p-1.5 rounded-full hover:bg-gray-100 transition-colors"
-            >
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 text-left space-y-5 border border-gray-200 shadow-2xl relative max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-label="Nova autorização de saída">
+            <button type="button" onClick={() => !isSubmitting && setIsCreateOpen(false)} aria-label="Fechar" className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 p-1.5 rounded-full hover:bg-gray-100">
               <X className="w-5 h-5" />
             </button>
 
@@ -460,214 +470,162 @@ export function GateQRCodeTab() {
                 <ShieldCheck className="w-5 h-5 text-blue-900" />
               </div>
               <div>
-                <h4 className="font-serif text-base font-bold text-oxford">Autorizar Saída de Estudante</h4>
-                <p className="text-xs text-gray-500">Gere um token seguro com QR Code para apresentação na portaria.</p>
+                <h4 className="font-serif text-base font-bold text-oxford">Autorizar saída</h4>
+                <p className="text-xs text-gray-500">Gera um código e um QR Code para apresentar na portaria.</p>
               </div>
             </div>
 
-            <form onSubmit={handleCreateAuthSubmit} className="space-y-4 text-xs">
-              
-              {/* Seleção do Filho */}
-              <div className="space-y-2">
-                <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                  Selecione o Filho / Estudante *
-                </label>
+            <form onSubmit={handleCreate} className="space-y-4 text-xs">
+              <fieldset className="space-y-2">
+                <legend className="text-[11px] text-gray-600 font-bold mb-2">Estudante *</legend>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
-                  {linkedStudents.filter(Boolean).map(student => (
-                    <div
-                      key={student?.id || 'std'}
-                      onClick={() => student?.id && setSelectedStudentId(student.id)}
-                      className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center gap-3 ${
-                        selectedStudentId === student?.id
-                          ? 'border-blue-900 bg-blue-50/60 ring-2 ring-blue-900/20 shadow-sm'
-                          : 'border-gray-200 bg-white hover:bg-slate-50'
-                      }`}
-                    >
-                      <img 
-                        src={student?.photoUrl} 
-                        alt={student?.name || 'Estudante'} 
-                        className="w-9 h-9 rounded-full object-cover border border-gray-300"
-                      />
-                      <div className="text-left overflow-hidden">
-                        <p className="font-bold text-oxford truncate text-xs">{student?.name || 'Estudante'}</p>
-                        <p className="text-[10px] text-gray-500 font-medium">{student?.grade || 'Turma'}</p>
-                      </div>
-                    </div>
-                  ))}
+                  {children.map((c) => {
+                    const on = selectedIds.includes(c.id);
+                    return (
+                      <label
+                        key={c.id}
+                        className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center gap-3 ${on ? 'border-blue-900 bg-blue-50/60 ring-2 ring-blue-900/20' : 'border-gray-200 bg-white hover:bg-slate-50'}`}
+                      >
+                        <input type="checkbox" className="sr-only" checked={on} onChange={() => toggleChild(c.id)} />
+                        <span className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold shrink-0 ${on ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                          {on ? <Check className="w-4 h-4" /> : c.name.charAt(0)}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block font-bold text-oxford truncate text-xs">{c.name}</span>
+                          {c.grade && <span className="block text-[11px] text-gray-500">{c.grade}</span>}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
-              </div>
+                {children.length > 1 && <p className="text-[11px] text-gray-500">Pode marcar mais de um filho da mesma escola.</p>}
+              </fieldset>
 
-              {/* Retirante & CPF */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    Nome Completo do Retirante *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Tio Roberto da Silva"
-                    value={retireeName}
-                    onChange={(e) => setRetireeName(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-medium focus:border-blue-900 outline-none"
-                  />
+                  <label htmlFor="pk-name" className="text-[11px] text-gray-600 font-bold block">Nome completo de quem vai buscar *</label>
+                  <input id="pk-name" type="text" required autoComplete="off" value={retireeName} onChange={(e) => setRetireeName(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none" />
                 </div>
-
                 <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    CPF do Retirante (com máscara) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="000.000.000-00"
-                    value={retireeCpf}
-                    onChange={(e) => setRetireeCpf(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-mono font-medium focus:border-blue-900 outline-none"
-                  />
+                  <label htmlFor="pk-cpf" className="text-[11px] text-gray-600 font-bold block">CPF de quem vai buscar *</label>
+                  <input id="pk-cpf" type="text" inputMode="numeric" required placeholder="000.000.000-00" value={retireeCpf} onChange={(e) => setRetireeCpf(maskCPF(e.target.value))} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford tabular-nums focus:border-blue-900 outline-none" />
                 </div>
-              </div>
-
-              {/* Vínculo & Telefone */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    Grau de Parentesco / Vínculo
-                  </label>
-                  <select
-                    value={retireeRelationship}
-                    onChange={(e) => setRetireeRelationship(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-medium focus:border-blue-900 outline-none"
-                  >
-                    <option value="Pai/Mãe">Pai / Mãe</option>
-                    <option value="Avô/Avó">Avô / Avó</option>
-                    <option value="Tio/Tia">Tio / Tia</option>
-                    <option value="Irmão/Irmã Maior">Irmão / Irmã Maior de Idade</option>
-                    <option value="Transporte / Motorista">Transporte Escolar / Motorista</option>
-                    <option value="Outro Autorizado">Outro Autorizado</option>
+                  <label htmlFor="pk-rel" className="text-[11px] text-gray-600 font-bold block">Vínculo com o estudante</label>
+                  <select id="pk-rel" value={retireeRelationship} onChange={(e) => setRetireeRelationship(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none">
+                    {RELATIONS.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
-
                 <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    Telefone para Contato
-                  </label>
-                  <input
-                    type="text"
-                    value={retireePhone}
-                    onChange={(e) => setRetireePhone(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-mono font-medium focus:border-blue-900 outline-none"
-                  />
+                  <label htmlFor="pk-phone" className="text-[11px] text-gray-600 font-bold block">Telefone de quem vai buscar</label>
+                  <input id="pk-phone" type="tel" inputMode="tel" placeholder="(00) 00000-0000" value={retireePhone} onChange={(e) => setRetireePhone(maskPhone(e.target.value))} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford tabular-nums focus:border-blue-900 outline-none" />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="pk-date" className="text-[11px] text-gray-600 font-bold block">Dia da saída</label>
+                  <input id="pk-date" type="date" min={todayLocal()} value={authDate} onChange={(e) => setAuthDate(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none" />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="pk-time" className="text-[11px] text-gray-600 font-bold block">Vale até (horário)</label>
+                  <input id="pk-time" type="time" value={authTimeEnd} onChange={(e) => setAuthTimeEnd(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none" />
                 </div>
               </div>
 
-              {/* Data & Horário Limite */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    Data da Retirada
-                  </label>
-                  <input
-                    type="date"
-                    value={authDate}
-                    onChange={(e) => setAuthDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-medium focus:border-blue-900 outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                    Horário Limite de Saída
-                  </label>
-                  <input
-                    type="time"
-                    value={authTimeWindowEnd}
-                    onChange={(e) => setAuthTimeWindowEnd(e.target.value)}
-                    className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-medium focus:border-blue-900 outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Motivo */}
               <div className="space-y-1">
-                <label className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
-                  Motivo da Saída
-                </label>
-                <input
-                  type="text"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-xs text-oxford font-medium focus:border-blue-900 outline-none"
-                />
+                <label htmlFor="pk-reason" className="text-[11px] text-gray-600 font-bold block">Motivo da saída</label>
+                <input id="pk-reason" type="text" placeholder="Ex.: consulta médica" value={reason} onChange={(e) => setReason(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none" />
               </div>
+              <div className="space-y-1">
+                <label htmlFor="pk-obs" className="text-[11px] text-gray-600 font-bold block">Observações para a portaria</label>
+                <textarea id="pk-obs" rows={2} placeholder="Ex.: vai de carro prata, placa ABC-1234" value={observations} onChange={(e) => setObservations(e.target.value)} className="w-full bg-slate-50 border border-gray-300 rounded-xl p-3 text-sm text-oxford focus:border-blue-900 outline-none resize-y" />
+              </div>
+
+              {formError && (
+                <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl text-xs font-semibold">
+                  {formError}
+                </div>
+              )}
 
               <div className="flex gap-3 justify-end pt-2 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl"
-                >
+                <button type="button" onClick={() => setIsCreateOpen(false)} disabled={isSubmitting} className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl">
                   Cancelar
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold uppercase text-xs rounded-xl transition-all shadow-md flex items-center gap-1.5"
-                >
+                <button type="submit" disabled={isSubmitting} className="px-5 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs rounded-xl shadow-md flex items-center gap-1.5 disabled:opacity-50">
                   {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                  <span>Emitir Autorização</span>
+                  {isSubmitting ? 'Gerando…' : 'Gerar autorização'}
                 </button>
               </div>
-
             </form>
-
           </div>
         </div>
       )}
 
-      {/* MODAL: VISUALIZADOR DE QR CODE & DETALHES */}
-      {selectedDetailAuth && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 text-center space-y-4 border border-gray-200 shadow-2xl relative">
-            <button
-              onClick={() => setSelectedDetailAuth(null)}
-              className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 p-1.5 rounded-full hover:bg-gray-100 transition-colors"
-            >
+      {/* QR Code */}
+      {detailAuth && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in" onClick={() => setDetailAuth(null)}>
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 text-center space-y-4 border border-gray-200 shadow-2xl relative" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="QR Code da autorização">
+            <button type="button" onClick={() => setDetailAuth(null)} aria-label="Fechar" className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 p-1.5 rounded-full hover:bg-gray-100">
               <X className="w-5 h-5" />
             </button>
-
             <div className="space-y-1">
-              <h4 className="font-serif text-lg font-bold text-oxford">QR Code de Portaria</h4>
-              <p className="text-xs text-gray-500">Apresente este código no leitor óptico da portaria escolar.</p>
+              <h4 className="font-serif text-lg font-bold text-oxford">QR Code da portaria</h4>
+              <p className="text-xs text-gray-500">Mostre na portaria ou envie o código para quem vai buscar.</p>
             </div>
 
-            {/* QR Visualizer Box */}
-            <div className="p-6 bg-slate-900 text-white rounded-3xl border border-slate-800 space-y-3">
-              <div className="w-40 h-40 bg-white p-3 rounded-2xl mx-auto flex items-center justify-center shadow-lg">
-                <QrCode className="w-32 h-32 text-slate-950" />
+            <div className="p-4 bg-white rounded-3xl border border-slate-200 flex flex-col items-center gap-3">
+              <div className="min-h-[220px] flex items-center justify-center">
+                <QrImage value={detailAuth.token_code} />
               </div>
-              <p className="font-mono text-base font-black text-emerald-400 tracking-wider">
-                {selectedDetailAuth.token_code}
-              </p>
+              <button type="button" onClick={() => copyToken(detailAuth.token_code)} className="font-mono text-xl font-black text-slate-900 tracking-wider flex items-center gap-2 hover:text-blue-900">
+                {detailAuth.token_code}
+                {copiedToken === detailAuth.token_code ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-slate-400" />}
+              </button>
             </div>
 
-            <div className="p-4 bg-slate-50 rounded-2xl text-xs text-left space-y-1.5 border border-gray-200 text-gray-700">
-              <p><strong>Estudante:</strong> {selectedDetailAuth.students_payload?.[0]?.name || 'Aluno'}</p>
-              <p><strong>Retirante Autorizado:</strong> {selectedDetailAuth.retiree_name}</p>
-              <p><strong>CPF:</strong> {maskCpfDisplay(selectedDetailAuth.retiree_cpf)}</p>
-              <p><strong>Válido em:</strong> {selectedDetailAuth.authorization_date}</p>
-            </div>
+            <dl className="p-4 bg-slate-50 rounded-2xl text-xs text-left space-y-1.5 border border-gray-200 text-gray-700">
+              <div><dt className="inline font-bold">Estudante: </dt><dd className="inline">{studentsLabel(detailAuth)}</dd></div>
+              <div><dt className="inline font-bold">Quem vai buscar: </dt><dd className="inline">{detailAuth.retiree_name}</dd></div>
+              <div><dt className="inline font-bold">CPF: </dt><dd className="inline tabular-nums">{maskCpfDisplay(detailAuth.retiree_cpf)}</dd></div>
+              {detailAuth.valid_until && <div><dt className="inline font-bold">Vale até: </dt><dd className="inline">{formatValidUntil(detailAuth.valid_until)}</dd></div>}
+            </dl>
 
-            <button
-              onClick={() => setSelectedDetailAuth(null)}
-              className="w-full py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold uppercase text-xs rounded-xl shadow"
-            >
-              Fechar Visualizador
+            <button type="button" onClick={() => setDetailAuth(null)} className="w-full py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold text-xs rounded-xl">
+              Fechar
             </button>
           </div>
         </div>
       )}
 
+      {/* Confirmar cancelamento */}
+      {cancelTarget && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 text-left space-y-4 border border-gray-200 shadow-2xl" role="alertdialog" aria-modal="true" aria-label="Cancelar autorização">
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                <XCircle className="w-5 h-5 text-rose-600" />
+              </span>
+              <h4 className="font-serif text-base font-bold text-oxford">Cancelar autorização?</h4>
+            </div>
+            <p className="text-sm text-slate-600">
+              O código <strong className="font-mono">{cancelTarget.token_code}</strong> deixa de valer na portaria. {cancelTarget.retiree_name} não poderá buscar com ele.
+            </p>
+            <div className="flex gap-3 justify-end pt-2">
+              <button type="button" onClick={() => setCancelTarget(null)} disabled={isCancelling} className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl text-xs">
+                Voltar
+              </button>
+              <button type="button" onClick={confirmCancel} disabled={isCancelling} className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 disabled:opacity-50">
+                {isCancelling && <Loader2 className="w-4 h-4 animate-spin" />}
+                Cancelar autorização
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
+export default GateQRCodeTab;

@@ -54,6 +54,8 @@ export interface FamilyChildRPC {
   guardian_id?: string;
   guardian_name?: string;
   school_name?: string;
+  school_id?: string;
+  class_id?: string | null;
   registration_code?: string;
 }
 
@@ -89,7 +91,7 @@ export function FamilyDashboard() {
   /** Leva os filhos para o contexto da plataforma (usado pelas abas) */
   const syncContext = useCallback(
     (list: FamilyChildRPC[]) => {
-      const key = list.map((c) => `${c.student_id}:${c.full_name}:${c.class_name}`).join('|');
+      const key = list.map((c) => `${c.student_id}:${c.full_name}:${c.class_name}:${c.class_id || ''}`).join('|');
       if (!list.length || lastSyncKey.current === key) return;
       lastSyncKey.current = key;
 
@@ -99,6 +101,13 @@ export function FamilyDashboard() {
         photoUrl: '',
         grade: c.class_name,
         classId: c.class_name,
+        // usados pelo Horário de Aula, Cardápio e outras abas
+        class_id: c.class_id || undefined,
+        class_name: c.class_name,
+        school_id: c.school_id,
+        organization_id: c.school_id,
+        shift: c.shift,
+        room: c.room,
         ibeScore: 0,
         attendanceRate: 0,
         status: c.status === 'inativo' ? 'Inativo' : 'Ativo',
@@ -119,7 +128,7 @@ export function FamilyDashboard() {
         ],
       }));
 
-      setFamilyStudents?.(mapped);
+      setFamilyStudents?.(mapped as any);
       if (setStudent && !(student && mapped.some((m) => m.id === student.id))) setStudent(mapped[0]);
     },
     [setFamilyStudents, setStudent, student],

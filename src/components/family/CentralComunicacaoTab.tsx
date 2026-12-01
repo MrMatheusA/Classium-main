@@ -132,127 +132,26 @@ export function CentralComunicacaoTab() {
   const [audioPrefs, setAudioPrefs] = useState<AudioPreferences>(getAudioPreferences());
   const [pushStatus, setPushStatus] = useState<WebPushStatus | null>(null);
 
-  const activeStudentList = familyStudents && familyStudents.length > 0 ? familyStudents : [
-    { id: '00000000-0000-0000-0000-000000000001', name: 'Roberth Henrique Alves' },
-    { id: '00000000-0000-0000-0000-000000000002', name: 'Ryan Gabriell Alves' }
-  ];
+  // filhos vinculados à conta (sem nomes de exemplo)
+  const activeStudentList: { id: string; name: string }[] =
+    familyStudents && familyStudents.length > 0 ? familyStudents : ((contextStudents as any[]) || []).map((c) => ({ id: c.id, name: c.name }));
 
-  const [urgentCount, setUrgentCount] = useState<number>(1);
+  const [urgentCount, setUrgentCount] = useState<number>(0);
+  const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'danger' } | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   // --- STATE 1: ASSINATURAS ---
-  const [signatureDocs, setSignatureDocs] = useState<SignatureDocItem[]>([
-    {
-      id: 'c0000006-0000-0000-0000-000000000006',
-      title: 'Autorização para Aula de Campo - Museu de Ciência e Tecnologia',
-      description: 'Autorização legal para deslocamento em ônibus escolar monitorado, com saída às 08:00h e retorno previsto para as 16:30h. Inclui seguro viagem e almoço coletivo supervisionado.',
-      date: '10/08/2026',
-      dueDate: '30/08/2026',
-      signed: false,
-      studentName: 'Roberth Henrique Alves',
-      studentId: '00000000-0000-0000-0000-000000000001',
-      studentLabel: 'Para: Roberth',
-      cost: 'Gratuito',
-      documentUrl: 'https://educa-plus.storage.supabase.co/docs/Termo_Aula_Campo.pdf'
-    },
-    {
-      id: 'doc-auth-2',
-      title: 'Termo de Cessão e Autorização de Uso de Imagem Institucional 2026/2027',
-      description: 'Termo que autoriza a veiculação de fotos e vídeos em atividades pedagógicas, feiras culturais e redes sociais oficiais da escola.',
-      date: '01/08/2026',
-      dueDate: '20/08/2026',
-      signed: false,
-      studentName: 'Ryan Gabriell Alves',
-      studentId: '00000000-0000-0000-0000-000000000002',
-      studentLabel: 'Para: Ryan',
-      cost: 'Gratuito'
-    },
-    {
-      id: 'doc-auth-3',
-      title: 'Ficha de Atualização Médica e Fisioterápica - Educação Física',
-      description: 'Declaração de aptidão física e especificação de alergias ou contraindicações para práticas esportivas do segundo semestre.',
-      date: '25/06/2026',
-      signed: true,
-      signedBy: guardian?.name || 'Sandra Alves',
-      signatureDate: '26/06/2026 às 14:20',
-      studentName: 'Roberth Henrique Alves',
-      studentId: '00000000-0000-0000-0000-000000000001',
-      studentLabel: 'Para: Roberth'
-    }
-  ]);
+  const [signatureDocs, setSignatureDocs] = useState<SignatureDocItem[]>([]);
 
   // --- STATE 2: CONVOCAÇÕES ---
-  const [convocations, setConvocations] = useState<ConvocationItem[]>([
-    {
-      id: 'c0000004-0000-0000-0000-000000000004',
-      title: 'Reunião Individual de Acompanhamento e Alinhamento Pedagógico',
-      reason: 'Discussão do acompanhamento de rendimento escolar, desenvolvimento socioemocional e plano de apoio pedagógico individualizado.',
-      date: '25/08/2026',
-      time: '14:30',
-      location: 'Sala de Reuniões Pedagógicas - Bloco B',
-      contactName: 'Profa. Elaine Santos',
-      contactRole: 'Pedagoga e Orientadora Educacional',
-      studentName: 'Roberth Henrique Alves',
-      studentId: '00000000-0000-0000-0000-000000000001',
-      studentLabel: 'Para: Roberth',
-      status: 'pending'
-    },
-    {
-      id: 'c0000005-0000-0000-0000-000000000005',
-      title: 'Plantão de Atendimento às Famílias — 3º Trimestre',
-      reason: 'Encontro coletivo com os professores das disciplinas de Ciências da Natureza e Matemática para alinhamento de estratégias de reforço.',
-      date: '28/08/2026',
-      time: '17:00',
-      location: 'Auditório Principal',
-      contactName: 'Diretoria de Ensino',
-      contactRole: 'Diretoria Escolar',
-      studentName: 'Todos os Filhos / Geral',
-      studentId: 'all',
-      studentLabel: 'Para: Todos os Filhos / Geral',
-      status: 'pending'
-    }
-  ]);
+  const [convocations, setConvocations] = useState<ConvocationItem[]>([]);
 
   // --- STATE 3: INFORMATIVOS ---
-  const [informativosList, setInformativosList] = useState<InformativoItem[]>([
-    {
-      id: 'c0000003-0000-0000-0000-000000000003',
-      title: 'Recomendação de Agasalho e Garrafa Térmica',
-      sender: 'Coordenação Geral',
-      date: '16/07/2026',
-      time: '08:00',
-      body: 'Devido à forte frente fria que atingirá nossa região nos próximos dias, solicitamos aos responsáveis que enviem os estudantes devidamente agasalhados com o uniforme oficial da escola e que tragam suas garrafinhas térmicas com água, de modo a evitar o compartilhamento direto de bebedouros.',
-      acknowledged: true,
-      acknowledgedAt: '16/07/2026 às 09:45',
-      studentId: 'all',
-      studentName: 'Todos os Filhos / Comunicado Geral',
-      studentLabel: 'Para: Todos os Filhos / Comunicado Geral'
-    },
-    {
-      id: 'inf-1',
-      title: 'Início do Período de Inscrições para a Feira de Ciências e Robótica 2026',
-      sender: 'Coordenação de Tecnologia & Inovação',
-      date: '12/08/2026',
-      time: '09:00',
-      body: 'Estão abertas as inscrições para as equipes da Feira de Ciências. Os estudantes interessados devem formar grupos de até 4 integrantes e apresentar a proposta inicial ao professor orientador.',
-      acknowledged: false,
-      studentId: 'all',
-      studentName: 'Todos os Filhos / Geral',
-      studentLabel: 'Para: Todos os Filhos / Geral'
-    },
-    {
-      id: 'inf-2',
-      title: 'Comunicado sobre o Recesso Escolar do Dia do Estudante',
-      sender: 'Secretaria Geral',
-      date: '08/08/2026',
-      time: '10:00',
-      body: 'Lembramos a todas as famílias que na próxima segunda-feira não haverá aula em virtude do Recesso Acadêmico Programado. As atividades administrativas funcionarão em plantão.',
-      acknowledged: true,
-      acknowledgedAt: '08/08/2026 às 10:15',
-      studentId: 'all',
-      studentName: 'Todos os Filhos / Geral',
-      studentLabel: 'Para: Todos os Filhos / Geral'
-    }
-  ]);
+  const [informativosList, setInformativosList] = useState<InformativoItem[]>([]);
 
   // Load Push status on mount
   useEffect(() => {
@@ -268,7 +167,10 @@ export function CentralComunicacaoTab() {
         .select('*, communication_attachments(*), communication_recipients(*)')
         .order('created_at', { ascending: false });
 
-      if (!error && data && data.length > 0) {
+      if (error) {
+        console.warn('[Comunicados] não carregados:', error.message);
+      }
+      if (!error && data) {
         // 1. Calculate urgent count
         const urgentPending = data.filter((c: any) => {
           let meta: any = {};
@@ -301,7 +203,7 @@ export function CentralComunicacaoTab() {
           return c.type_code === 'signature' || c.requires_signature || meta.type_code === 'signature' || meta.requires_signature || c.category === 'signature';
         });
 
-        if (sigItems.length > 0) {
+        {
           const parsedSignatures: SignatureDocItem[] = sigItems.map((c: any) => {
             let meta: any = {};
             if (c.attachment_url && typeof c.attachment_url === 'string' && c.attachment_url.startsWith('{')) {
@@ -353,10 +255,10 @@ export function CentralComunicacaoTab() {
               signed: isSigned,
               signedBy: signedByName,
               signatureDate: sigDateStr,
-              studentName: meta.target_student_name || c.target_student_name || 'Roberth Henrique Alves',
-              studentId: meta.target_student_id || c.target_student_id || '00000000-0000-0000-0000-000000000001',
-              studentLabel: meta.target_student_label || c.target_student_label || 'Para: Roberth',
-              cost: meta.cost || c.cost || 'Gratuito',
+              studentName: meta.target_student_name || c.target_student_name || '',
+              studentId: meta.target_student_id || c.target_student_id || 'all',
+              studentLabel: meta.target_student_label || c.target_student_label || '',
+              cost: meta.cost || c.cost || undefined,
               documentUrl: docUrl
             };
           });
@@ -372,7 +274,7 @@ export function CentralComunicacaoTab() {
           return c.type_code === 'convocation' || meta.type_code === 'convocation' || c.category === 'convocation';
         });
 
-        if (convItems.length > 0) {
+        {
           const parsedConvs: ConvocationItem[] = convItems.map((c: any) => {
             let meta: any = {};
             if (c.attachment_url && typeof c.attachment_url === 'string' && c.attachment_url.startsWith('{')) {
@@ -404,20 +306,20 @@ export function CentralComunicacaoTab() {
             }
 
             const evDate = meta.event_date || c.scheduled_date || c.event_date;
-            const evDateFormatted = evDate ? new Date(evDate).toLocaleDateString('pt-BR') : '25/08/2026';
+            const evDateFormatted = evDate ? new Date(evDate).toLocaleDateString('pt-BR') : '';
 
             return {
               id: c.id,
               title: c.title,
               reason: c.content,
               date: evDateFormatted,
-              time: meta.event_time || c.scheduled_time || c.event_time || '14:30',
-              location: meta.event_location || c.location || c.event_location || 'Sala de Reuniões Pedagógicas - Bloco B',
-              contactName: c.sender_name || 'Coordenação Pedagógica',
-              contactRole: c.sender_role || 'Orientadora Educacional',
-              studentName: meta.target_student_name || c.target_student_name || 'Roberth Henrique Alves',
-              studentId: meta.target_student_id || c.target_student_id || '00000000-0000-0000-0000-000000000001',
-              studentLabel: meta.target_student_label || c.target_student_label || 'Para: Roberth',
+              time: meta.event_time || c.scheduled_time || c.event_time || '',
+              location: meta.event_location || c.location || c.event_location || '',
+              contactName: c.sender_name || 'Escola',
+              contactRole: c.sender_role || '',
+              studentName: meta.target_student_name || c.target_student_name || '',
+              studentId: meta.target_student_id || c.target_student_id || 'all',
+              studentLabel: meta.target_student_label || c.target_student_label || '',
               status,
               justificationText: justText,
               rescheduleSuggestion: reschedText,
@@ -437,7 +339,7 @@ export function CentralComunicacaoTab() {
           return tc === 'info' || (tc !== 'convocation' && tc !== 'signature' && !c.requires_signature && !meta.requires_signature && tc !== 'urgent');
         });
 
-        if (infoItems.length > 0) {
+        {
           const parsedInfos: InformativoItem[] = infoItems.map((c: any) => {
             let meta: any = {};
             if (c.attachment_url && typeof c.attachment_url === 'string' && c.attachment_url.startsWith('{')) {
@@ -446,7 +348,7 @@ export function CentralComunicacaoTab() {
 
             const rec = Array.isArray(c.communication_recipients) && c.communication_recipients.length > 0 ? c.communication_recipients[0] : null;
             const sentDate = c.scheduled_at || c.created_at;
-            const dateFormatted = sentDate ? new Date(sentDate).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'Hoje';
+            const dateFormatted = sentDate ? new Date(sentDate).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
             
             let isAck = false;
             let ackDateStr: string | undefined = undefined;
@@ -467,21 +369,21 @@ export function CentralComunicacaoTab() {
             return {
               id: c.id,
               title: c.title,
-              sender: c.sender_name || 'Coordenação Geral',
+              sender: c.sender_name || 'Escola',
               body: c.content || '',
               date: dateFormatted,
               category: c.category || 'Informativo Geral',
-              summary: (c.content || '').replace(/<[^>]*>?/gm, '').substring(0, 160) + '...',
+              summary: (c.content || '').replace(/<[^>]*>?/gm, '').substring(0, 160),
               fullContent: c.content || '',
               tag: c.category || 'Geral',
               requiresAcknowledgment: !!(c.requires_acknowledgment ?? meta.requires_acknowledgment),
               acknowledged: isAck,
               acknowledgedAt: ackDateStr,
-              author: c.sender_name || 'Coordenação Geral',
-              authorRole: c.sender_role || 'Direção Escolar',
+              author: c.sender_name || 'Escola',
+              authorRole: c.sender_role || '',
               studentId: meta.target_student_id || c.target_student_id || 'all',
-              studentName: meta.target_student_name || c.target_student_name || 'Todos os Estudantes',
-              studentLabel: meta.target_student_label || c.target_student_label || 'Para: Toda a Família'
+              studentName: meta.target_student_name || c.target_student_name || '',
+              studentLabel: meta.target_student_label || c.target_student_label || ''
             };
           });
           setInformativosList(parsedInfos);
@@ -534,16 +436,14 @@ export function CentralComunicacaoTab() {
 
   // Digital Signature Modal State
   const [activeSignDoc, setActiveSignDoc] = useState<SignatureDocItem | null>(null);
-  const [signerName, setSignerName] = useState(guardian?.name || 'Maria das Graças Silva');
-  const [signaturePin, setSignaturePin] = useState('');
-  const [signMethod, setSignMethod] = useState<'draw' | 'pin'>('draw');
+  const [signerName, setSignerName] = useState(guardian?.name || '');
   const [isDrawing, setIsDrawing] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [previewDocModal, setPreviewDocModal] = useState<SignatureDocItem | null>(null);
 
   // Initialize canvas for drawing signature
   useEffect(() => {
-    if (activeSignDoc && signMethod === 'draw' && canvasRef.current) {
+    if (activeSignDoc && canvasRef.current) {
       const canvas = canvasRef.current;
       const ctx = canvas.getContext('2d');
       if (ctx) {
@@ -551,7 +451,7 @@ export function CentralComunicacaoTab() {
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
     }
-  }, [activeSignDoc, signMethod]);
+  }, [activeSignDoc]);
 
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -600,11 +500,12 @@ export function CentralComunicacaoTab() {
 
   const handleSignSubmit = async () => {
     if (!signerName.trim()) {
-      alert('Por favor, insira o nome do assinante legal.');
+      setNotice({ text: 'Informe o nome de quem está assinando.', tone: 'danger' });
       return;
     }
-    if (signMethod === 'pin' && signaturePin !== '1234' && signaturePin.length > 0) {
-      alert('Assinatura Digital Negada: Senha de assinatura incorreta.');
+    const signatureImage = canvasRef.current?.toDataURL('image/png') || '';
+    if (!signatureImage) {
+      setNotice({ text: 'Faça a assinatura no quadro antes de confirmar.', tone: 'danger' });
       return;
     }
 
@@ -614,7 +515,12 @@ export function CentralComunicacaoTab() {
     if (activeSignDoc) {
       const docId = activeSignDoc.id;
 
-      // Optimistic update
+      const res = await signCommunicationDocument(docId, signerName, signatureImage, activeSignDoc.studentId !== 'all' ? activeSignDoc.studentId : undefined);
+      if (!res.success) {
+        setNotice({ text: res.error || 'Não foi possível registrar a assinatura. Tente de novo.', tone: 'danger' });
+        return;
+      }
+
       setSignatureDocs(prev => prev.map(doc => {
         if (doc.id === docId) {
           return {
@@ -627,14 +533,6 @@ export function CentralComunicacaoTab() {
         return doc;
       }));
 
-      // Persist signature via RPC / direct DB fallback
-      await signCommunicationDocument(
-        docId, 
-        signerName, 
-        signMethod === 'pin' ? 'PIN_SECURE_AUTH' : 'CANVAS_BIOMETRIC_DATA',
-        activeSignDoc.studentId
-      );
-
       // Refresh communication list
       await loadCommsFromSupabase();
     }
@@ -642,7 +540,7 @@ export function CentralComunicacaoTab() {
     playSignatureSound();
     setActiveSignDoc(null);
     setSignaturePin('');
-    alert('Documento assinado digitalmente com êxito! Validade jurídica registrada com carimbo de tempo ICP-Brasil.');
+    setNotice({ text: 'Assinatura registrada. A escola já pode ver.', tone: 'success' });
   };
 
   // Modal State for Convocation Response Actions
@@ -653,6 +551,11 @@ export function CentralComunicacaoTab() {
   const [convocationInputText, setConvocationInputText] = useState('');
 
   const handleConfirmConvocation = async (id: string) => {
+    const res = await respondConvocation(id, 'confirmed', { guardianName: guardian?.name || undefined });
+    if (!res.success) {
+      setNotice({ text: res.error || 'Não foi possível confirmar. Tente de novo.', tone: 'danger' });
+      return;
+    }
     const today = new Date();
     const timestamp = today.toLocaleDateString('pt-BR') + ' às ' + today.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
@@ -667,14 +570,10 @@ export function CentralComunicacaoTab() {
       return c;
     }));
 
-    await respondConvocation(id, 'confirmed', {
-      guardianName: guardian?.name || 'Sandra Alves'
-    });
-
     await loadCommsFromSupabase();
 
     playConvocationSound();
-    alert('Presença confirmada! A coordenação e o profissional responsável já receberam seu aviso de comparecimento.');
+    setNotice({ text: 'Presença confirmada. A escola já recebeu sua resposta.', tone: 'success' });
   };
 
   const handleConvocationActionSubmit = async () => {
@@ -682,7 +581,20 @@ export function CentralComunicacaoTab() {
     const { convocation, type } = activeConvocationAction;
 
     if (!convocationInputText.trim()) {
-      alert('Por favor, preencha o campo de mensagem antes de enviar.');
+      setNotice({ text: 'Escreva a mensagem antes de enviar.', tone: 'danger' });
+      return;
+    }
+    const resp = await respondConvocation(
+      convocation.id,
+      type === 'justify' ? 'justified' : 'rescheduled',
+      {
+        justification: type === 'justify' ? convocationInputText : undefined,
+        rescheduleSuggestion: type === 'reschedule' ? convocationInputText : undefined,
+        guardianName: guardian?.name || undefined,
+      }
+    );
+    if (!resp.success) {
+      setNotice({ text: resp.error || 'Não foi possível enviar. Tente de novo.', tone: 'danger' });
       return;
     }
 
@@ -702,31 +614,26 @@ export function CentralComunicacaoTab() {
       return c;
     }));
 
-    await respondConvocation(
-      convocation.id,
-      type === 'justify' ? 'justified' : 'rescheduled',
-      {
-        justification: type === 'justify' ? convocationInputText : undefined,
-        rescheduleSuggestion: type === 'reschedule' ? convocationInputText : undefined,
-        guardianName: guardian?.name || 'Sandra Alves'
-      }
-    );
 
     await loadCommsFromSupabase();
 
     playInfoSound();
     setActiveConvocationAction(null);
     setConvocationInputText('');
-    alert(type === 'justify' 
-      ? 'Justificativa enviada à coordenação pedagógica com sucesso.' 
-      : 'Solicitação de reagendamento enviada. A secretaria entrará em contato para confirmar o novo horário.'
-    );
+    setNotice({
+      text: type === 'justify' ? 'Justificativa enviada à escola.' : 'Pedido de reagendamento enviado. A escola vai entrar em contato.',
+      tone: 'success',
+    });
   };
 
   const handleAcknowledgeInformativo = async (id: string) => {
+    const ack = await acknowledgeCommunication(id, guardian?.name || undefined);
+    if (!ack.success) {
+      setNotice({ text: ack.error || 'Não foi possível registrar a leitura. Tente de novo.', tone: 'danger' });
+      return;
+    }
     const today = new Date();
     const timestamp = today.toLocaleDateString('pt-BR') + ' às ' + today.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    const guardianName = guardian?.name || 'Sandra Alves';
 
     setInformativosList(prev => prev.map(inf => {
       if (inf.id === id) {
@@ -739,11 +646,10 @@ export function CentralComunicacaoTab() {
       return inf;
     }));
 
-    await acknowledgeCommunication(id, guardianName);
     await loadCommsFromSupabase();
 
     playInfoSound();
-    alert('Obrigado! Sua ciência de leitura foi registrada na secretaria escolar.');
+    setNotice({ text: 'Leitura confirmada. Obrigado!', tone: 'success' });
   };
 
   const toggleMute = () => {
@@ -790,6 +696,16 @@ export function CentralComunicacaoTab() {
 
   return (
     <div className="space-y-6 text-slate-800 text-left">
+      {notice && (
+        <div
+          role="status"
+          className={`fixed right-6 top-20 z-[80] max-w-sm rounded-2xl border px-4 py-3 text-sm font-medium shadow-lg ${
+            notice.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
       
       {/* 1. CENTRAL DE COMUNICAÇÃO INTELIGENTE (TOP CARD) */}
       <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm space-y-5">
@@ -973,6 +889,9 @@ export function CentralComunicacaoTab() {
               </div>
 
               <div className="space-y-3">
+                {filteredSignatures.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-gray-200 p-6 text-center text-xs text-gray-500">Nenhum documento para assinar.</p>
+                )}
                 {filteredSignatures.map(doc => (
                   <div 
                     key={doc.id}
@@ -985,7 +904,7 @@ export function CentralComunicacaoTab() {
                         <div className="flex items-center gap-2 flex-wrap text-xs">
                           {doc.signed ? (
                             <span className="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded text-[10px] flex items-center gap-1">
-                              <CheckCircle className="w-3 h-3 text-emerald-600" /> Assinado Digitalmente
+                              <CheckCircle className="w-3 h-3 text-emerald-600" /> Assinado
                             </span>
                           ) : (
                             <span className="bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded text-[10px] flex items-center gap-1">
@@ -1019,7 +938,7 @@ export function CentralComunicacaoTab() {
                           <button
                             onClick={() => {
                               setActiveSignDoc(doc);
-                              setSignerName(guardian?.name || 'Maria das Graças Silva');
+                              setSignerName(guardian?.name || '');
                             }}
                             className="px-5 py-2.5 bg-bordeaux hover:bg-bordeaux/90 text-gold rounded-xl text-xs font-serif font-black uppercase tracking-wider transition-all shadow-md hover:shadow-lg flex items-center gap-1.5 cursor-pointer"
                           >
@@ -1050,6 +969,9 @@ export function CentralComunicacaoTab() {
               </div>
 
               <div className="space-y-3">
+                {filteredConvocations.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-gray-200 p-6 text-center text-xs text-gray-500">Nenhuma convocação.</p>
+                )}
                 {filteredConvocations.map(conv => (
                   <div 
                     key={conv.id}
@@ -1152,6 +1074,9 @@ export function CentralComunicacaoTab() {
               </div>
 
               <div className="space-y-3">
+                {filteredInformativos.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-gray-200 p-6 text-center text-xs text-gray-500">Nenhum informativo.</p>
+                )}
                 {filteredInformativos.map(inf => (
                   <div 
                     key={inf.id}
@@ -1454,8 +1379,8 @@ export function CentralComunicacaoTab() {
                   <PenTool className="w-4 h-4 text-bordeaux" />
                 </div>
                 <div>
-                  <h4 className="font-serif font-bold text-oxford text-base">Assinatura Digital Oficial</h4>
-                  <p className="text-[10px] text-gray-400">Ambiente de Segurança Criptográfica Classium</p>
+                  <h4 className="font-serif font-bold text-oxford text-base">Assinar documento</h4>
+                  <p className="text-[10px] text-gray-400">Assine com o dedo ou com o mouse</p>
                 </div>
               </div>
               <button 
@@ -1483,28 +1408,8 @@ export function CentralComunicacaoTab() {
               />
             </div>
 
-            {/* Signature Method Toggle */}
-            <div className="flex items-center gap-2 border-b border-gray-100 pb-2">
-              <button
-                onClick={() => setSignMethod('draw')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  signMethod === 'draw' ? 'bg-bordeaux text-gold' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                Desenhar Rubrica na Tela
-              </button>
-              <button
-                onClick={() => setSignMethod('pin')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  signMethod === 'pin' ? 'bg-bordeaux text-gold' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                Assinar com Senha / PIN
-              </button>
-            </div>
-
             {/* Draw signature viewport */}
-            {signMethod === 'draw' ? (
+            {(
               <div className="space-y-2">
                 <div className="border-2 border-dashed border-gray-300 rounded-2xl overflow-hidden relative bg-slate-50 touch-none">
                   <canvas
@@ -1531,19 +1436,6 @@ export function CentralComunicacaoTab() {
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="space-y-2 py-4">
-                <label className="text-xs font-bold text-slate-700 block">PIN de Segurança do Responsável:</label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  value={signaturePin}
-                  onChange={e => setSignaturePin(e.target.value)}
-                  placeholder="Digite sua senha de 4 dígitos (Ex: 1234)"
-                  className="w-full px-4 py-2.5 border border-gray-300 rounded-xl text-center text-lg tracking-widest font-mono font-bold text-oxford outline-none focus:border-gold"
-                />
-                <p className="text-[10px] text-gray-400 text-center">Para este ambiente, a senha padrão é <strong>1234</strong>.</p>
-              </div>
             )}
 
             <div className="pt-2 flex items-center justify-end gap-2">
@@ -1557,7 +1449,7 @@ export function CentralComunicacaoTab() {
                 onClick={handleSignSubmit}
                 className="px-6 py-2.5 bg-bordeaux hover:bg-bordeaux/90 text-gold rounded-xl text-xs font-serif font-black uppercase tracking-wider transition-all shadow-md cursor-pointer"
               >
-                Confirmar Assinatura Legal
+                Confirmar assinatura
               </button>
             </div>
           </div>
@@ -1643,24 +1535,15 @@ export function CentralComunicacaoTab() {
             <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-2 text-xs">
               <div className="flex items-center gap-2 text-emerald-800 font-bold">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                Documento Válido e Autenticado
+                Assinatura registrada
               </div>
               <p><strong>Documento:</strong> {previewDocModal.title}</p>
               <p><strong>Assinado por:</strong> {previewDocModal.signedBy || 'Responsável Legal'}</p>
-              <p><strong>Carimbo de Tempo:</strong> {previewDocModal.signatureDate || previewDocModal.date}</p>
-              <p className="text-[10px] text-gray-500 font-mono">Hash SHA-256: 8f4b29c0a...e718b29c</p>
+              <p><strong>Data:</strong> {previewDocModal.signatureDate || previewDocModal.date}</p>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => {
-                  alert('Iniciando download do comprovante em PDF...');
-                  setPreviewDocModal(null);
-                }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Download className="w-4 h-4" /> Baixar PDF com Carimbo
-              </button>
+
               <button
                 onClick={() => setPreviewDocModal(null)}
                 className="px-4 py-2 border border-gray-200 text-gray-600 hover:bg-slate-50 rounded-xl text-xs font-bold transition-colors cursor-pointer"

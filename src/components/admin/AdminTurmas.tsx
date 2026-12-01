@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GraduationCap, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { GraduationCap, Pencil, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react';
+import { supabase } from '../../lib/supabase';
 import { usePlatform } from '../../context/PlatformContext';
 import { classesService } from '../../services/classes/classes.service';
 import { useActiveOrgId } from '../../hooks/useActiveOrgId';
@@ -51,9 +52,16 @@ interface Row {
   students: number;
   year: string;
   school_days: number | null;
+  reference_teacher: string;
   numeration_status: boolean;
   kit_escolar_status: boolean;
   uniform_status: boolean;
+}
+
+interface TeacherOption {
+  staff_id: string;
+  name: string;
+  subject?: string | null;
 }
 
 interface FormState {
@@ -88,6 +96,7 @@ function toRow(c: any): Row {
     students: c.students_count || 0,
     year: c.academic_year ? String(c.academic_year) : '',
     school_days: c.school_days ?? null,
+    reference_teacher: c.reference_teacher_name || '',
     numeration_status: !!c.numeration_status,
     kit_escolar_status: !!c.kit_escolar_status,
     uniform_status: !!c.uniform_status,
@@ -110,6 +119,27 @@ export function AdminTurmas() {
   const [toDelete, setToDelete] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
+
+  // professores da turma
+  const [teacherOptions, setTeacherOptions] = useState<TeacherOption[]>([]);
+  const [teachersLoading, setTeachersLoading] = useState(false);
+  const [referenceId, setReferenceId] = useState<string>('');
+  const [otherIds, setOtherIds] = useState<string[]>([]);
+
+  const loadTeachers = async (classId?: string) => {
+    setTeachersLoading(true);
+    setReferenceId('');
+    setOtherIds([]);
+    const [opts, current] = await Promise.all([
+      orgId ? supabase.rpc('classium_school_teachers', { p_org: orgId }) : Promise.resolve({ data: [] } as any),
+      classId ? supabase.rpc('classium_class_teachers', { p_class_id: classId }) : Promise.resolve({ data: [] } as any),
+    ]);
+    setTeacherOptions(Array.isArray(opts.data) ? (opts.data as TeacherOption[]) : []);
+    const list = Array.isArray(current.data) ? (current.data as any[]) : [];
+    setReferenceId(list.find((t) => t.is_reference)?.staff_id || '');
+    setOtherIds(list.filter((t) => !t.is_reference).map((t) => t.staff_id));
+    setTeachersLoading(false);
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -154,6 +184,7 @@ export function AdminTurmas() {
   const openNew = () => {
     setFormError(null);
     setForm({ ...EMPTY, shift: shift === 'todos' ? 'Matutino' : shift });
+    loadTeachers();
   };
 
   const openEdit = (r: Row) => {
@@ -172,6 +203,7 @@ export function AdminTurmas() {
       kit_escolar_status: r.kit_escolar_status,
       uniform_status: r.uniform_status,
     });
+    loadTeachers(r.id);
   };
 
   const save = async () => {
@@ -197,8 +229,25 @@ export function AdminTurmas() {
 
     setSaving(true);
     const res = form.id ? await classesService.updateClass(form.id, payload, orgId) : await classesService.createClass(payload, orgId);
+    if (!res.success) {
+      setSaving(false);
+      return setFormError(res.error || 'Não foi possível salvar a turma.');
+    }
+    // professores da turma
+    const classId = form.id || res.data?.id;
+    if (classId) {
+      const { data: tRes, error: tErr } = await supabase.rpc('classium_set_class_teachers', {
+        p_class_id: classId,
+        p_reference: referenceId || null,
+        p_teachers: otherIds.filter((id) => id !== referenceId),
+      });
+      if (tErr || (tRes as any)?.success === false) {
+        setSaving(false);
+        if (!form.id) setForm({ ...form, id: classId });
+        return setFormError(`A turma foi salva, mas os professores não: ${(tRes as any)?.error || 'tente salvar de novo.'}`);
+      }
+    }
     setSaving(false);
-    if (!res.success) return setFormError(res.error || 'Não foi possível salvar a turma.');
     setForm(null);
     setToast({ message: form.id ? 'Turma salva.' : `Turma ${form.name.trim()} cadastrada.`, tone: 'success' });
     await load(true);
@@ -302,6 +351,11 @@ export function AdminTurmas() {
                   <td className={tdCls}>
                     <p className="font-semibold text-[var(--text-heading)]">{r.name}</p>
                     <p className="text-[12px] text-[var(--text-muted)]">{[r.grade, r.code, r.year].filter(Boolean).join(' · ') || '—'}</p>
+                    {r.reference_teacher && (
+                      <p className="mt-0.5 flex items-center gap-1 text-[12px] text-[var(--text-body)]">
+                        <Star className="h-3 w-3 text-[var(--accent)]" /> {r.reference_teacher}
+                      </p>
+                    )}
                   </td>
                   <td className={tdCls}>{shiftLabel(r.shift)}</td>
                   <td className={tdCls}>{r.room || '—'}</td>
@@ -401,6 +455,61 @@ export function AdminTurmas() {
               <Field label="Dias letivos">
                 {id => <input id={id} className={inputCls} inputMode="numeric" value={form.school_days} onChange={e => setForm({ ...form, school_days: e.target.value.replace(/\D/g, '').slice(0, 3) })} />}
               </Field>
+            </div>
+            <div className="rounded-2xl border border-[var(--border)] p-4">
+              <p className="text-[13px] font-semibold text-[var(--text-heading)]">Professores da turma</p>
+              <p className="mb-3 text-[12px] text-[var(--text-muted)]">Os professores marcados veem esta turma e os estudantes dela no Portal Docente.</p>
+              {teachersLoading ? (
+                <Skeleton className="h-20 w-full" />
+              ) : teacherOptions.length === 0 ? (
+                <Alert tone="info">Nenhum professor cadastrado. Cadastre em Funcionários com o papel Professor(a).</Alert>
+              ) : (
+                <div className="space-y-3">
+                  <Field label="Professor de referência" hint="O principal responsável pela turma">
+                    {id => (
+                      <select
+                        id={id}
+                        className={cx(inputCls, 'h-10 py-0')}
+                        value={referenceId}
+                        onChange={e => {
+                          setReferenceId(e.target.value);
+                          setOtherIds(prev => prev.filter(x => x !== e.target.value));
+                        }}
+                      >
+                        <option value="">Sem professor de referência</option>
+                        {teacherOptions.map(t => (
+                          <option key={t.staff_id} value={t.staff_id}>
+                            {t.name}{t.subject ? ` · ${t.subject}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                  <div>
+                    <p className="mb-2 text-[13px] font-medium text-[var(--text-body)]">Outros professores que dão aula na turma</p>
+                    <div className="flex flex-wrap gap-2">
+                      {teacherOptions.filter(t => t.staff_id !== referenceId).map(t => {
+                        const on = otherIds.includes(t.staff_id);
+                        return (
+                          <button
+                            key={t.staff_id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => setOtherIds(prev => (on ? prev.filter(x => x !== t.staff_id) : [...prev, t.staff_id]))}
+                            className={cx(
+                              'h-9 rounded-full border px-3.5 text-[13px] font-medium transition-colors',
+                              on ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--accent)]',
+                            )}
+                          >
+                            {t.name}
+                            {t.subject && <span className="opacity-70"> · {t.subject}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
             <div>
               <p className="mb-2 text-[13px] font-semibold text-[var(--text-heading)]">Entregas</p>

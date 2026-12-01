@@ -454,7 +454,7 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
               <h2 className="font-serif text-[24px] font-semibold leading-tight tracking-[-0.015em] text-[var(--text-heading)]">
                 Mural de comunicados <span className="ml-1 align-middle text-[14px] font-sans font-medium text-[var(--text-muted)]">{total}</span>
               </h2>
-              <p className="mt-1 max-w-xl text-[14px] text-[var(--text-muted)]">Tudo o que a escola publicou. Comunicados com mais de 30 dias são apagados automaticamente.</p>
+              <p className="mt-1 max-w-xl text-[14px] text-[var(--text-muted)]">Tudo o que a escola publicou para famílias e professores. Use “Apagar antigos” para tirar do mural os que têm mais de 30 dias.</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -791,7 +791,7 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
               <ToggleRow label="Confirmação de leitura" hint="Registra quando foi lido" checked={formRequiresConfirmation} onChange={setFormRequiresConfirmation} />
             </div>
             <div className="rounded-2xl border border-[var(--border)] p-4">
-              <Field label="Sai do mural em (opcional)" hint="Sem data, sai depois de 30 dias.">
+              <Field label="Sai do mural em (opcional)" hint="Sem data, fica até ser apagado.">
                 {(id) => <input id={id} type="datetime-local" value={formExpiresAt} onChange={(e) => setFormExpiresAt(e.target.value)} className={inputCls} />}
               </Field>
             </div>
@@ -928,7 +928,7 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
         }
       >
         <p className="text-[14px] leading-relaxed text-[var(--text-body)]">
-          Todos os comunicados com mais de 30 dias serão apagados agora. Isso já acontece sozinho; use só se precisar limpar antes.
+          Todos os comunicados com mais de 30 dias serão apagados agora, junto com as leituras e assinaturas deles. Não dá para desfazer.
         </p>
       </Modal>
 

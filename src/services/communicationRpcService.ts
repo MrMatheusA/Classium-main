@@ -427,7 +427,8 @@ export async function fetchOrganizationAnnouncements(
       }
     }
 
-    const { data: canManage } = await supabase.rpc('is_org_staff', { p_org_id: orgId });
+    // quem é da equipe da escola (painel da gestão) pode publicar
+    const { data: canManage } = await supabase.rpc('classium_is_staff', { p_org: orgId });
 
     return {
       data: { ok: true, items, total: items.length, can_manage: canManage === true, organization_id: orgId },
