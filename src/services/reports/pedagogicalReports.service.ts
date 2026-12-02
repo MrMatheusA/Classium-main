@@ -1,5 +1,6 @@
 import { supabase } from '../../lib/supabase';
 import { RealtimeService } from '../RealtimeService';
+import { isUuid, resolveOrgId } from '../tenant';
 
 const realtimeService = RealtimeService.getInstance();
 
@@ -12,247 +13,122 @@ export interface PedagogicalReportRecord {
   student_age?: number;
   student_registration?: string;
   attendance_rate?: string;
-  
+
   teacher_id?: string;
   teacher_name?: string;
-  
+
   pedagogue_id?: string;
   pedagogue_name?: string;
   director_name?: string;
-  
+
   title: string;
   report_type: string;
   purpose: string;
   specialist_target?: string;
-  
+
   report_content: string;
   structured_content?: any;
-  
+
   status: 'rascunho' | 'pending_review' | 'em_revisao' | 'approved' | 'rejected' | 'archived';
   comments?: string;
   version?: string;
-  
+
   created_at: string;
   updated_at: string;
   submitted_at?: string;
   reviewed_at?: string;
 }
 
+export const REPORT_STATUS_LABEL: Record<string, string> = {
+  rascunho: 'Rascunho',
+  pending_review: 'Aguardando revisão',
+  em_revisao: 'Em revisão',
+  approved: 'Aprovado',
+  rejected: 'Devolvido para ajustes',
+  archived: 'Arquivado',
+};
+
+function friendly(error: any, data: any, fallback: string): string {
+  const m = String(error?.message || '').toLowerCase();
+  if (m.includes('could not find the function')) return 'O sistema da escola precisa de uma atualização para os relatórios. Avise o suporte.';
+  return data?.error || fallback;
+}
+
+function notify(id?: string, status?: string) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('classium_reports_updated', { detail: { id, status } }));
+  window.dispatchEvent(new CustomEvent('classium_pedagogico_updated'));
+}
+
+/**
+ * Central de Relatórios: tudo pelas funções seguras do banco.
+ * Professor vê os próprios (mine: true); coordenação vê os enviados de toda a escola.
+ */
 class PedagogicalReportsService {
-  /**
-   * Fetch all pedagogical reports for the organization with optional status filtering
-   */
   async getReports(params: {
-    organizationId: string;
+    organizationId?: string;
     status?: string;
     studentId?: string;
     teacherId?: string;
     search?: string;
+    mine?: boolean;
   }): Promise<{ reports: PedagogicalReportRecord[]; error?: string }> {
-    try {
-      const queryParams = new URLSearchParams();
-      queryParams.append('organization_id', params.organizationId || '11111111-1111-1111-1111-111111111111');
-      if (params.status && params.status !== 'all') queryParams.append('status', params.status);
-      if (params.studentId) queryParams.append('student_id', params.studentId);
-      if (params.teacherId) queryParams.append('teacher_id', params.teacherId);
-      if (params.search) queryParams.append('search', params.search);
-
-      const res = await fetch(`/api/pedagogical-reports?${queryParams.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && Array.isArray(data.items)) {
-          return { reports: data.items };
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[PedagogicalReportsService] Server fetch failed, attempting Supabase direct query:', apiErr);
+    const org = await resolveOrgId(isUuid(params.organizationId) ? params.organizationId : null);
+    if (!org) return { reports: [], error: 'Não foi possível identificar a escola.' };
+    const { data, error } = await supabase.rpc('classium_pedagogical_reports', { p_org: org, p_scope: params.mine ? 'mine' : 'all' });
+    if (error || !data?.success) return { reports: [], error: friendly(error, data, 'Não foi possível carregar os relatórios.') };
+    let list = (data.items || []) as PedagogicalReportRecord[];
+    if (params.status && params.status !== 'all') {
+      list = params.status === 'pending' ? list.filter((r) => r.status === 'pending_review' || r.status === 'em_revisao') : list.filter((r) => r.status === params.status);
     }
-
-    // Direct Supabase query fallback
-    try {
-      let query = supabase
-        .from('pedagogical_reports')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (params.organizationId) {
-        query = query.eq('organization_id', params.organizationId);
-      }
-      if (params.status && params.status !== 'all') {
-        query = query.eq('status', params.status);
-      }
-      if (params.studentId) {
-        query = query.eq('student_id', params.studentId);
-      }
-
-      const { data, error } = await query;
-      if (!error && Array.isArray(data)) {
-        return { reports: data as PedagogicalReportRecord[] };
-      }
-    } catch (sbErr) {
-      console.warn('[PedagogicalReportsService] Supabase query error:', sbErr);
+    if (params.studentId) list = list.filter((r) => String(r.student_id) === String(params.studentId));
+    if (params.search) {
+      const q = params.search.toLowerCase();
+      list = list.filter((r) => [r.student_name, r.title, r.teacher_name, r.student_class].some((v) => (v || '').toLowerCase().includes(q)));
     }
-
-    return { reports: [] };
+    return { reports: list };
   }
 
-  /**
-   * Create or Save a new pedagogical report
-   */
+  /** Cria (ou atualiza, se o id já existir). O id provisório da tela é ignorado. */
   async createReport(payload: Partial<PedagogicalReportRecord>): Promise<{ report?: PedagogicalReportRecord; success: boolean; error?: string }> {
-    try {
-      const res = await fetch('/api/pedagogical-reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.report) {
-          return { report: json.report, success: true };
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[PedagogicalReportsService] API save error, trying direct Supabase:', apiErr);
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('pedagogical_reports')
-        .insert([{
-          ...payload,
-          updated_at: new Date().toISOString()
-        }])
-        .select()
-        .single();
-
-      if (!error && data) {
-        return { report: data as PedagogicalReportRecord, success: true };
-      }
-      return { success: false, error: error?.message };
-    } catch (sbErr: any) {
-      return { success: false, error: sbErr.message };
-    }
+    return this.save(payload);
   }
 
-  /**
-   * Update an existing report
-   */
   async updateReport(id: string, payload: Partial<PedagogicalReportRecord>): Promise<{ report?: PedagogicalReportRecord; success: boolean; error?: string }> {
-    try {
-      const res = await fetch(`/api/pedagogical-reports/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.report) {
-          return { report: json.report, success: true };
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[PedagogicalReportsService] API update error, trying Supabase direct:', apiErr);
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('pedagogical_reports')
-        .update({
-          ...payload,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', id)
-        .select()
-        .single();
-
-      if (!error && data) {
-        return { report: data as PedagogicalReportRecord, success: true };
-      }
-      return { success: false, error: error?.message };
-    } catch (sbErr: any) {
-      return { success: false, error: sbErr.message };
-    }
+    return this.save({ ...payload, id });
   }
 
-  /**
-   * Submit to Pedagoga (sets status to 'pending_review' or 'em_revisao')
-   */
-  async submitToPedagoga(id: string, payload?: Partial<PedagogicalReportRecord>): Promise<{ success: boolean; error?: string }> {
-    const updateData: Partial<PedagogicalReportRecord> = {
-      ...(payload || {}),
-      status: 'pending_review',
-      submitted_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-    return this.updateReport(id, updateData);
+  async submitToPedagoga(id: string, payload?: Partial<PedagogicalReportRecord>): Promise<{ report?: PedagogicalReportRecord; success: boolean; error?: string }> {
+    return this.save({ ...(payload || {}), id }, true);
   }
 
-  /**
-   * Review Report by Pedagoga (Aprovar / Rejeitar com comentários)
-   */
+  private async save(payload: Partial<PedagogicalReportRecord>, submit = false): Promise<{ report?: PedagogicalReportRecord; success: boolean; error?: string }> {
+    const org = await resolveOrgId(isUuid(payload.organization_id) ? payload.organization_id : null);
+    if (!org) return { success: false, error: 'Não foi possível identificar a escola.' };
+    const { created_at, updated_at, ...rest } = payload as any;
+    void created_at;
+    void updated_at;
+    const { data, error } = await supabase.rpc('classium_save_pedagogical_report', { p: { ...rest, organization_id: org, submit } });
+    if (error || !data?.success) return { success: false, error: friendly(error, data, 'Não foi possível salvar o relatório. Tente de novo.') };
+    notify(data.report?.id, data.report?.status);
+    return { success: true, report: data.report };
+  }
+
   async reviewReport(
-    id: string, 
-    reviewData: { 
-      status: 'approved' | 'rejected'; 
-      comments?: string; 
-      pedagogueName?: string; 
-      pedagogueId?: string;
-    }
-  ): Promise<{ success: boolean; error?: string }> {
-    try {
-      const res = await fetch(`/api/pedagogical-reports/${id}/review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reviewData)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) return { success: true };
-      }
-    } catch (apiErr) {
-      console.warn('[PedagogicalReportsService] API review error, trying direct Supabase update:', apiErr);
-    }
-
-    try {
-      const { error } = await supabase
-        .from('pedagogical_reports')
-        .update({
-          status: reviewData.status,
-          comments: reviewData.comments || null,
-          pedagogue_name: reviewData.pedagogueName || 'Coordenação Pedagógica',
-          pedagogue_id: reviewData.pedagogueId || null,
-          reviewed_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', id);
-
-      if (!error) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('classium_reports_updated', { detail: { id, status: reviewData.status } }));
-          window.dispatchEvent(new CustomEvent('classium_pedagogico_updated'));
-        }
-        return { success: true };
-      }
-      return { success: false, error: error?.message };
-    } catch (sbErr: any) {
-      return { success: false, error: sbErr.message };
-    }
+    id: string,
+    reviewData: { status: 'approved' | 'rejected' | 'archived'; comments?: string; pedagogueName?: string; pedagogueId?: string },
+  ): Promise<{ success: boolean; report?: PedagogicalReportRecord; error?: string }> {
+    const { data, error } = await supabase.rpc('classium_review_pedagogical_report', { p_id: id, p_status: reviewData.status, p_comments: reviewData.comments || null });
+    if (error || !data?.success) return { success: false, error: friendly(error, data, 'Não foi possível concluir a revisão. Tente de novo.') };
+    notify(id, reviewData.status);
+    return { success: true, report: data.report };
   }
 
-  /**
-   * Subscribe to pedagogical reports changes with centralized RealtimeService
-   */
   subscribeToReports(organizationId: string, callback: () => void): () => void {
     return realtimeService.subscribe(
       `pedagogical_reports_${organizationId || 'global'}`,
-      {
-        table: 'pedagogical_reports',
-        filter: organizationId ? `organization_id=eq.${organizationId}` : undefined
-      },
-      () => {
-        callback();
-      }
+      { table: 'pedagogical_reports', filter: isUuid(organizationId) ? `organization_id=eq.${organizationId}` : undefined },
+      () => callback(),
     );
   }
 }

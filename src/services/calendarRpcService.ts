@@ -151,6 +151,10 @@ export async function fetchOrganizationCalendarEvents(
   }
 ): Promise<{ data: CalendarEventFromDb[]; schoolCalendar?: any; error: string | null }> {
   try {
+    // a escola certa (se a tela mandou o código de uma "unidade", usa a escola dona dela)
+    const resolvedOrg = await resolveOrgId(filters?.organizationId);
+    if (resolvedOrg) filters = { ...(filters || {}), organizationId: resolvedOrg };
+
     // 1. Try secure RPC get_my_organization_calendar_events
     const { data: rpcData, error: rpcErr } = await supabase.rpc('get_my_organization_calendar_events', {
       p_start_date: startDate,
@@ -240,6 +244,7 @@ export async function fetchCalendarMetadata(
   organizationId?: string
 ): Promise<{ data: CalendarMetadata; error: string | null }> {
   try {
+    organizationId = (await resolveOrgId(organizationId)) || organizationId;
     const { data: rpcData, error: rpcErr } = await supabase.rpc('get_my_organization_calendar_metadata', {
       p_organization_id: organizationId && isUuid(organizationId) ? organizationId : null,
     });
@@ -647,14 +652,64 @@ export async function deleteCalendarEvent(
  * Check if the user is staff for the organization
  */
 export async function checkIsOrgStaff(orgId?: string): Promise<boolean> {
-  const { data, error } = await supabase.rpc('is_org_staff', {
-    p_org_id: orgId && isUuid(orgId) ? orgId : null,
-  });
+  const resolved = await resolveOrgId(orgId);
+  if (!resolved) return false;
+  const { data, error } = await supabase.rpc('classium_is_staff', { p_org: resolved });
   if (error) {
-    console.warn('[CalendarRpcService] is_org_staff:', error.message);
+    console.warn('[CalendarRpcService] classium_is_staff:', error.message);
     return false;
   }
   return data === true;
+}
+
+export interface SchoolCalendarRecord {
+  id?: string;
+  academic_year?: number;
+  total_school_days?: number | null;
+  school_days_per_month?: Record<string, number> | null;
+  published_at?: string | null;
+  published_by_name?: string | null;
+}
+
+/**
+ * Grava os dias letivos ajustados à mão (por mês) e, se publish = true, publica o calendário do ano.
+ * Só aparece como salvo/publicado depois de gravado.
+ */
+export async function saveSchoolCalendar(params: {
+  organizationId?: string;
+  year: number;
+  daysPerMonth?: Record<number, number> | null;
+  total?: number | null;
+  publish?: boolean;
+}): Promise<{ data: SchoolCalendarRecord | null; error: string | null }> {
+  try {
+    const orgId = await resolveOrgId(params.organizationId);
+    if (!orgId) return { data: null, error: NO_SCHOOL_ERROR };
+    const days = params.daysPerMonth
+      ? Object.fromEntries(Object.entries(params.daysPerMonth).map(([k, v]) => [String(k), Math.max(0, Math.min(31, Number(v) || 0))]))
+      : null;
+    const { data, error } = await supabase.rpc('classium_save_school_calendar', {
+      p_organization_id: orgId,
+      p_year: params.year,
+      p_days_per_month: days,
+      p_total: params.total ?? null,
+      p_publish: !!params.publish,
+    });
+    if (error) {
+      const m = (error.message || '').toLowerCase();
+      if (m.includes('classium_save_school_calendar') || m.includes('could not find the function')) {
+        return { data: null, error: 'O sistema da escola precisa de uma atualização para salvar o calendário. Avise o suporte.' };
+      }
+      return { data: null, error: friendlyDbError(error.message, 'Não foi possível salvar o calendário.') };
+    }
+    if (!data?.success) return { data: null, error: data?.error || 'Não foi possível salvar o calendário.' };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('classium_calendar_updated', { detail: { action: params.publish ? 'publish' : 'school_days' } }));
+    }
+    return { data: data.calendar as SchoolCalendarRecord, error: null };
+  } catch (err: any) {
+    return { data: null, error: friendlyDbError(err?.message, 'Não foi possível salvar o calendário.') };
+  }
 }
 
 /**
@@ -808,6 +863,12 @@ export function subscribeToCalendarEvents(
   );
 
 
+  const unsubSchoolCalendar = realtimeService.subscribe(
+    `school_calendar_${organizationId || 'global'}`,
+    { table: 'school_calendar', filter },
+    (payload) => onEventChanged(payload)
+  );
+
   const handleLocalSync = (e: any) => {
     onEventChanged(e?.detail || { eventType: 'LOCAL_SYNC' });
   };
@@ -818,6 +879,7 @@ export function subscribeToCalendarEvents(
 
   return () => {
     unsubCalendarEvents();
+    unsubSchoolCalendar();
     if (typeof window !== 'undefined') {
       window.removeEventListener('classium_calendar_updated', handleLocalSync);
     }

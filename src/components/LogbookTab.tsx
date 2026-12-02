@@ -55,8 +55,14 @@ export interface LogbookTabProps {
 }
 
 /** Cada estudante começa o período com 20 pontos de comportamento */
-const MAX_POINTS = 20;
-const DEDUCTION = { leve: 0.5, media: 1.0, gravissima: 2.0 } as const;
+/** Pontuação padrão; a escola pode mudar em Pedagógico › Radar Disciplinar › Pontuação */
+interface ConductCfg {
+  base: number;
+  leve: number;
+  media: number;
+  gravissima: number;
+}
+const DEFAULT_CFG: ConductCfg = { base: 20, leve: 0.5, media: 1.0, gravissima: 2.0 };
 
 const NEGATIVE_ITEMS = {
   leve: [
@@ -116,10 +122,10 @@ const POSITIVE_ITEMS = [
   'Superação de limite pessoal',
 ];
 
-const LEVELS = [
-  { id: 'leve' as const, label: 'Leves', hint: `-${DEDUCTION.leve.toFixed(1).replace('.', ',')} ponto`, bg: '#E7F6EE', fg: '#127A4B' },
-  { id: 'media' as const, label: 'Médias', hint: `-${DEDUCTION.media.toFixed(1).replace('.', ',')} ponto`, bg: '#FEF4E6', fg: '#A15C07' },
-  { id: 'gravissima' as const, label: 'Gravíssimas', hint: `-${DEDUCTION.gravissima.toFixed(1).replace('.', ',')} pontos e aviso à coordenação`, bg: '#FDECEC', fg: '#B42318' },
+const levelsOf = (cfg: ConductCfg) => [
+  { id: 'leve' as const, label: 'Leves', hint: `-${cfg.leve.toFixed(1).replace('.', ',')} ponto`, bg: '#E7F6EE', fg: '#127A4B' },
+  { id: 'media' as const, label: 'Médias', hint: `-${cfg.media.toFixed(1).replace('.', ',')} ponto`, bg: '#FEF4E6', fg: '#A15C07' },
+  { id: 'gravissima' as const, label: 'Gravíssimas', hint: `-${cfg.gravissima.toFixed(1).replace('.', ',')} pontos e aviso à coordenação`, bg: '#FDECEC', fg: '#B42318' },
 ];
 
 /** Período letivo atual (três por ano: jan–abr, mai–ago, set–dez) */
@@ -149,73 +155,73 @@ export function LogbookTab({
   substitutionInfo,
 }: LogbookTabProps) {
   const { quarter, year } = currentPeriod();
+  const [cfg, setCfg] = useState<ConductCfg>(DEFAULT_CFG);
+  const MAX_POINTS = cfg.base;
+  const DEDUCTION = cfg;
+  const LEVELS = useMemo(() => levelsOf(cfg), [cfg]);
+
+  useEffect(() => {
+    if (!classId) return;
+    let alive = true;
+    supabase.rpc('classium_conduct_settings_for_class', { p_class_id: classId }).then(({ data }) => {
+      const c = data?.success ? data.settings : null;
+      if (!alive || !c) return;
+      setCfg({ base: Number(c.base_points) || 20, leve: Number(c.leve) || 0, media: Number(c.media) || 0, gravissima: Number(c.gravissima) || 0 });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [classId]);
 
   const [studentsList, setStudentsList] = useState<StudentConductItem[]>(() =>
     students.map((s) => ({ id: s.id, name: s.name, points: typeof s.points === 'number' ? s.points : MAX_POINTS, ra: s.ra || '', photoUrl: s.photoUrl || '' })),
   );
 
-  const fetchStudentScores = useCallback(async () => {
-    if (!students || students.length === 0) return;
-    try {
-      const studentIds = students.map((s) => s.id);
-      const { data: scoresData, error: scoresErr } = await supabase
-        .from('student_conduct_quarterly_scores')
-        .select('student_id, current_balance, points_lost, quarter, year')
-        .in('student_id', studentIds)
-        .eq('quarter', quarter)
-        .eq('year', year);
+  // pontuação de cada estudante no período, calculada pelas ocorrências da turma (função segura do banco)
+  const [classOccRows, setClassOccRows] = useState<any[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
-      const scoreMap: Record<string, number> = {};
-      if (!scoresErr && scoresData) {
-        scoresData.forEach((row: any) => {
-          if (row.student_id && typeof row.current_balance === 'number') scoreMap[row.student_id] = Number(row.current_balance);
-        });
-      }
-
-      const { data: occData } = await supabase
-        .from('occurrences')
-        .select('student_id, points_deducted, is_positive, quarter, year')
-        .in('student_id', studentIds)
-        .eq('quarter', quarter)
-        .eq('year', year);
-
-      const fallbackDeductions: Record<string, number> = {};
-      (occData || []).forEach((o: any) => {
-        if (!o.is_positive && typeof o.points_deducted === 'number') {
-          fallbackDeductions[o.student_id] = (fallbackDeductions[o.student_id] || 0) + o.points_deducted;
-        }
-      });
-
-      setStudentsList((prev) =>
-        prev.map((s) => {
-          let pts = MAX_POINTS;
-          if (scoreMap[s.id] !== undefined) pts = scoreMap[s.id];
-          else if (fallbackDeductions[s.id] !== undefined) pts = Math.max(0, MAX_POINTS - fallbackDeductions[s.id]);
-          else if (typeof s.points === 'number' && s.points <= MAX_POINTS) pts = s.points;
-          return { ...s, points: pts };
-        }),
-      );
-    } catch (err) {
-      console.warn('Error fetching student conduct scores:', err);
-    }
-  }, [students, quarter, year]);
-
-  useEffect(() => {
-    setStudentsList(students.map((s) => ({ id: s.id, name: s.name, points: typeof s.points === 'number' ? s.points : MAX_POINTS, ra: s.ra || '', photoUrl: s.photoUrl || '' })));
-    if (students.length > 0) fetchStudentScores();
-  }, [students, fetchStudentScores]);
-
-  useEffect(() => {
+  const loadClassOccurrences = useCallback(async () => {
     if (!classId) return;
-    const scoresChannel = supabase
-      .channel(`docente_logbook_scores_${classId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_conduct_quarterly_scores' }, () => fetchStudentScores())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_conduct_movements' }, () => fetchStudentScores())
+    const { data, error } = await supabase.rpc('classium_class_occurrences', { p_class_id: classId, p_limit: 500 });
+    if (error || !data?.success) {
+      setHistoryError(data?.error || 'Não foi possível carregar o histórico da turma.');
+      return;
+    }
+    setHistoryError(null);
+    setClassOccRows(Array.isArray(data.items) ? data.items : []);
+  }, [classId]);
+
+  useEffect(() => {
+    const lost: Record<string, number> = {};
+    classOccRows.forEach((o: any) => {
+      if (o.is_positive) return;
+      if (Number(o.quarter) !== quarter || Number(o.year) !== year) return;
+      lost[o.student_id] = (lost[o.student_id] || 0) + Number(o.points_deducted || 0);
+    });
+    setStudentsList(
+      students.map((s) => ({
+        id: s.id,
+        name: s.name,
+        points: Math.max(0, MAX_POINTS - (lost[s.id] || 0)),
+        ra: s.ra || '',
+        photoUrl: s.photoUrl || '',
+      })),
+    );
+  }, [students, classOccRows, quarter, year, MAX_POINTS]);
+
+  useEffect(() => {
+    setClassOccRows([]);
+    if (!classId) return;
+    loadClassOccurrences();
+    const channel = supabase
+      .channel(`docente_logbook_${classId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'occurrences' }, () => loadClassOccurrences())
       .subscribe();
     return () => {
-      supabase.removeChannel(scoresChannel);
+      supabase.removeChannel(channel);
     };
-  }, [classId, fetchStudentScores]);
+  }, [classId, loadClassOccurrences]);
 
   /* ---------------- Registro ---------------- */
 
@@ -244,54 +250,24 @@ export function LogbookTab({
     if (selectedStudentId && !studentsList.some((s) => s.id === selectedStudentId)) setSelectedStudentId('');
   }, [studentsList, selectedStudentId]);
 
-  const fetchOccurrences = useCallback(async () => {
-    if (!classId) return;
-    try {
-      const res = await fetch(`/api/teacher/daily-log/history/occurrences/${classId}`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.history)) {
-          setOccurrencesHistory(json.history);
-          return;
-        }
-      }
-      const { data, error } = await supabase.from('occurrences').select('*').eq('class_id', classId).order('created_at', { ascending: false }).limit(30);
-      if (!error && data) {
-        setOccurrencesHistory(
-          data.map((o: any) => ({
-            id: o.id,
-            studentId: o.student_id,
-            studentName: o.student_name || 'Estudante',
-            classId: o.class_id,
-            teacherId: o.teacher_id,
-            occurrenceDate: o.occurrence_date ? String(o.occurrence_date).split('T')[0] : localISO(),
-            type: o.type || 'Disciplinar',
-            severity: o.severity || 'Leve',
-            description: o.description,
-            actionsTaken: o.actions_taken,
-            status: o.status || 'Registrada',
-            pointsDeducted: o.points_deducted || 0,
-            isPositive: o.type === 'Positiva' || o.severity === 'Elogio',
-            createdAt: o.created_at,
-          })),
-        );
-      }
-    } catch (e) {
-      console.warn('Error fetching occurrences', e);
-    }
-  }, [classId]);
-
   useEffect(() => {
-    if (!classId) return;
-    fetchOccurrences();
-    const channel = supabase
-      .channel(`occurrences_realtime_${classId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'occurrences', filter: `class_id=eq.${classId}` }, () => fetchOccurrences())
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [classId, fetchOccurrences]);
+    setOccurrencesHistory(
+      classOccRows.slice(0, 60).map((o: any) => ({
+        id: o.id,
+        studentId: o.student_id,
+        studentName: o.student_name || 'Estudante',
+        classId: o.class_id,
+        occurrenceDate: o.occurrence_date ? String(o.occurrence_date).split('T')[0] : localISO(),
+        type: o.type || (o.is_positive ? 'Positiva' : 'Disciplinar'),
+        severity: o.is_positive ? 'Elogio' : o.severity || 'Leve',
+        description: o.description || o.title || '',
+        status: 'Registrada',
+        pointsDeducted: Number(o.points_deducted || 0),
+        isPositive: Boolean(o.is_positive),
+        createdAt: o.created_at,
+      })),
+    );
+  }, [classOccRows]);
 
   const toggleNegative = (item: string) => setSelectedNegatives((prev) => ({ ...prev, [item]: !prev[item] }));
   const togglePositive = (item: string) => setSelectedPositives((prev) => ({ ...prev, [item]: !prev[item] }));
@@ -316,7 +292,7 @@ export function LogbookTab({
     const isPositive = chosenNegatives.length === 0 && chosenPositives.length > 0;
     if (isPositive) severity = 'Elogio';
     return { deduction, severity, isPositive };
-  }, [chosenNegatives, chosenPositives]);
+  }, [chosenNegatives, chosenPositives, DEDUCTION]);
 
   const selectedStudent = studentsList.find((s) => s.id === selectedStudentId) || null;
 
@@ -339,35 +315,7 @@ export function LogbookTab({
 
     setIsSavingOcc(true);
     try {
-      // 1. Diário do professor (servidor)
-      try {
-        await fetch('/api/teacher/daily-log/occurrences', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            studentId: selectedStudent.id,
-            studentName: selectedStudent.name,
-            classId,
-            teacherId,
-            occurrenceDate: localISO(),
-            type: isPositive ? 'Positiva' : 'Disciplinar',
-            severity,
-            description: fullDescription,
-            actionsTaken: actions,
-            status: 'Registrada',
-            pointsDeducted: deduction,
-            isPositive,
-            notifyFamily,
-            alertPedagogical,
-            idempotencyKey,
-          }),
-        });
-      } catch (apiErr) {
-        console.warn('Teacher log occurrence API note:', apiErr);
-      }
-
-      // 2. Registro oficial de conduta (atualiza a pontuação)
-      await conductRoutineRadarService.recordOccurrence({
+      const res = await conductRoutineRadarService.recordOccurrence({
         studentId: selectedStudent.id,
         classId,
         teacherId,
@@ -378,21 +326,34 @@ export function LogbookTab({
         occurrenceDate: localISO(),
         quarter,
         year,
-        recordedByName: teacherName || 'Professor',
+        recordedByName: teacherName || undefined,
         idempotencyKey,
+        points: isPositive ? 0 : deduction,
+        items: descriptions,
+        notifyFamily,
+        alertPedagogical,
       });
 
-      setStudentsList((prev) => prev.map((s) => (s.id === selectedStudent.id ? { ...s, points: newPoints } : s)));
-      onStudentPointsUpdate?.(selectedStudent.id, newPoints);
+      // só mostra como registrado depois de gravado
+      if (!res.success) {
+        setFormError(res.error || 'Não foi possível registrar. Nada foi descontado; tente de novo.');
+        return;
+      }
+
+      const savedPoints = typeof res.newBalance === 'number' ? res.newBalance : newPoints;
+      setStudentsList((prev) => prev.map((s) => (s.id === selectedStudent.id ? { ...s, points: savedPoints } : s)));
+      onStudentPointsUpdate?.(selectedStudent.id, savedPoints);
 
       setToast({
-        text: isPositive ? `Elogio registrado para ${selectedStudent.name}.` : `Registrado para ${selectedStudent.name}: -${fmtPts(deduction)} ponto(s). Agora com ${fmtPts(newPoints)}.`,
+        text: isPositive
+          ? `Elogio registrado para ${selectedStudent.name}.${notifyFamily ? ' A família foi avisada.' : ''}`
+          : `Registrado para ${selectedStudent.name}: −${fmtPts(deduction)} ponto(s). Agora com ${fmtPts(savedPoints)}.${notifyFamily ? ' A família foi avisada.' : ''}`,
         type: 'success',
       });
       setSelectedNegatives({});
       setSelectedPositives({});
       setDetailedDescription('');
-      fetchOccurrences();
+      loadClassOccurrences();
     } catch (err: any) {
       console.error(err);
       setFormError(err?.message || 'Não foi possível registrar. Nada foi descontado; tente de novo.');
@@ -544,7 +505,7 @@ export function LogbookTab({
               <Card>
                 {selectedStudent ? (
                   <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-                    <PointsGauge points={selectedStudent.points} after={chosenNegatives.length ? Math.max(0, selectedStudent.points - preview.deduction) : null} />
+                    <PointsGauge max={MAX_POINTS} points={selectedStudent.points} after={chosenNegatives.length ? Math.max(0, selectedStudent.points - preview.deduction) : null} />
                     <div className="min-w-0 flex-1">
                       <p className="text-[12px] text-[var(--text-muted)]">Registrando para</p>
                       <h3 className="font-serif text-[22px] font-semibold leading-tight text-[var(--text-heading)]">{selectedStudent.name}</h3>
@@ -684,7 +645,11 @@ export function LogbookTab({
                 ]}
               />
             </div>
-            {filteredOccurrences.length === 0 ? (
+            {historyError ? (
+              <div className="p-5">
+                <Alert tone="warning">{historyError}</Alert>
+              </div>
+            ) : filteredOccurrences.length === 0 ? (
               <div className="p-5">
                 <EmptyState icon={History} title="Nenhum registro aqui" text="Os registros da turma aparecem nesta lista." compact />
               </div>
@@ -723,7 +688,8 @@ export function LogbookTab({
   );
 }
 
-function PointsGauge({ points, after }: { points: number; after: number | null }) {
+function PointsGauge({ points, after, max }: { points: number; after: number | null; max: number }) {
+  const MAX_POINTS = max;
   const R = 44;
   const C = 2 * Math.PI * R;
   const pct = (v: number) => Math.max(0, Math.min(MAX_POINTS, v)) / MAX_POINTS;

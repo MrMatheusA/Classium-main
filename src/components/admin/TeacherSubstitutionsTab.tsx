@@ -1,1679 +1,1260 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { 
-  Users, UserCheck, Calendar, Clock, Plus, Trash2, CheckCircle2, 
-  XCircle, AlertTriangle, ShieldCheck, RefreshCw, Filter, Search, BookOpen, UserX,
-  Printer, Download, Copy, Edit, Check, ShieldAlert, Sparkles, FileText, Layers,
-  GripVertical, MessageSquare, Send, Share2, Phone, CheckCheck, Info, ChevronDown,
-  ArrowDown
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Pencil,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Search,
+  Send,
+  Trash2,
+  UserX,
+  Users,
+  X,
 } from 'lucide-react';
-import { teacherSubstitutionsService, TeacherSubstitution } from '../../services/schedule/teacherSubstitutionsService';
 import { supabase } from '../../lib/supabase';
+import { resolveOrgId } from '../../services/tenant';
+import { classScheduleService } from '../../services/schedule/classScheduleService';
+import {
+  AvailabilityData,
+  AvailabilityEntry,
+  AvailabilityPeriod,
+  BoardItem,
+  SubstitutionBoardRow,
+  teacherSubstitutionsService,
+} from '../../services/schedule/teacherSubstitutionsService';
+import { Alert, Badge, Button, Card, EmptyState, Field, Modal, Skeleton, cx, inputCls } from '../ui/kit';
+import { ConfirmModal, Segmented } from '../ui/ModuleParts';
+
+/**
+ * Pedagógico › Substituição de professores
+ * 1. Quadro de disponibilidade (professores de projeto / aula residual por dia e horário)
+ * 2. Quadros de substituição (professor ausente → turmas e substitutos)
+ * Professores, turmas, horários e grade vêm do cadastro da escola. Nada de exemplo.
+ */
 
 interface TeacherSubstitutionsTabProps {
-  organizationId: string;
+  organizationId?: string;
 }
 
-export interface AvailableTeacherSlot {
-  id: string;
-  teacherName: string;
-  discipline: string;
-  origin: 'Projeto' | 'Aula Residual' | 'Banco de Horas' | 'Outra Condição';
-  observation?: string;
-}
+/** Mantido para quem importa o tipo */
+export type SubstitutionBoard = SubstitutionBoardRow;
 
-export interface SubstitutionBoardItem {
-  periodNumber: number;
-  timeSlot: string;
-  className: string;
-  substituteTeacherName: string;
-  status?: string;
-}
-
-export interface SubstitutionBoard {
-  id: string;
-  organization_id: string;
-  absentTeacherName: string;
-  subjectName: string;
-  absenceDate: string;
-  shift: 'Matutino' | 'Vespertino' | 'Noturno';
-  observation: string;
-  status: 'rascunho' | 'confirmada' | 'realizada' | 'cancelada';
-  items: SubstitutionBoardItem[];
-  createdAt: string;
-  classiumNotifiedAt?: string;
-  whatsappNotifiedAt?: string;
-}
-
-// Known school teachers for intelligent auto-completion and default schedules
-const KNOWN_TEACHERS = [
-  { name: 'Carlos Eduardo', subject: 'Português', phone: '5511988881234' },
-  { name: 'Prof. Ana Paula', subject: 'Matemática', phone: '5511977772345' },
-  { name: 'Prof. Marcos Vinicius', subject: 'História', phone: '5511966663456' },
-  { name: 'Prof. Juliana Souza', subject: 'Ciências', phone: '5511955554567' },
-  { name: 'Fernando Dias', subject: 'Geografia', phone: '5511944445678' },
-  { name: 'Patrícia Lima', subject: 'Artes', phone: '5511933336789' },
-  { name: 'Roberto Santos', subject: 'Educação Física', phone: '5511922227890' },
-  { name: 'Beatriz Almeida', subject: 'Inglês', phone: '5511911118901' },
-  { name: 'Gabriel Mendes', subject: 'Ensino Religioso', phone: '5511900009012' }
+const SHIFTS = [
+  { key: '1º Turno (Matutino)', label: 'Manhã' },
+  { key: '2º Turno (Vespertino)', label: 'Tarde' },
+  { key: '3º Turno (Noturno)', label: 'Noite' },
 ];
-
-// Helper to determine day of week in Portuguese from YYYY-MM-DD
-function getDayOfWeekFromDate(dateStr: string): string {
-  if (!dateStr) return 'Segunda';
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(y, (m || 1) - 1, d || 1);
-  const days = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
-  const dayName = days[dt.getDay()];
-  if (dayName === 'Domingo' || dayName === 'Sábado') return 'Segunda';
-  return dayName;
+const shiftLabel = (k: string) => SHIFTS.find((s) => s.key === k)?.label || k;
+function shiftKeyOf(value?: string | null): string | null {
+  const s = (value || '').toLowerCase();
+  if (!s) return null;
+  if (s.includes('matut') || s.includes('manh') || s.startsWith('1')) return SHIFTS[0].key;
+  if (s.includes('vesp') || s.includes('tard') || s.startsWith('2')) return SHIFTS[1].key;
+  if (s.includes('not') || s.includes('noit') || s.startsWith('3')) return SHIFTS[2].key;
+  return null;
 }
 
-// Intelligent schedule generator for absent teachers
-function generateTeacherSchedule(teacherName: string, dayOfWeek: string, shift: string): SubstitutionBoardItem[] {
-  const normName = (teacherName || '').toLowerCase();
-  
-  // Custom mapping for Carlos Eduardo (Português)
-  if (normName.includes('carlos') || normName.includes('eduardo')) {
-    if (dayOfWeek === 'Segunda') {
-      return [
-        { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '6º Ano A', substituteTeacherName: 'Fernando Dias' },
-        { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '7º Ano B', substituteTeacherName: 'Juliana Souza' },
-        { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '6º Ano A', substituteTeacherName: 'Sem substituto' },
-        { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '8º Ano A', substituteTeacherName: 'Fernando Dias' },
-        { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '9º Ano C', substituteTeacherName: 'Marcos Vinicius' }
-      ];
-    } else if (dayOfWeek === 'Terça') {
-      return [
-        { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '7º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '8º Ano B', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '9º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '6º Ano B', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '7º Ano B', substituteTeacherName: 'Selecione o substituto' }
-      ];
-    } else if (dayOfWeek === 'Quarta') {
-      return [
-        { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '9º Ano C', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '7º Ano B', substituteTeacherName: 'Selecione o substituto' }
-      ];
-    } else if (dayOfWeek === 'Quinta') {
-      return [
-        { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '9º Ano C', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '7º Ano B', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '6º Ano B', substituteTeacherName: 'Selecione o substituto' }
-      ];
-    } else {
-      return [
-        { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '9º Ano C', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '7º Ano B', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' },
-        { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' }
-      ];
-    }
-  }
+const DAYS = [
+  { n: 1, label: 'Segunda' },
+  { n: 2, label: 'Terça' },
+  { n: 3, label: 'Quarta' },
+  { n: 4, label: 'Quinta' },
+  { n: 5, label: 'Sexta' },
+];
+const ORIGINS = ['Projeto', 'Aula residual', 'Aula remanescente', 'Banco de horas', 'Outra'];
 
-  // Custom mapping for Ana Paula (Matemática)
-  if (normName.includes('ana') || normName.includes('paula')) {
-    return [
-      { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '9º Ano B', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '7º Ano A', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '6º Ano C', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '6º Ano C', substituteTeacherName: 'Selecione o substituto' }
-    ];
-  }
-
-  // Custom mapping for Marcos Vinicius (História)
-  if (normName.includes('marcos') || normName.includes('vinicius')) {
-    return [
-      { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '9º Ano A', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '8º Ano B', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '7º Ano C', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-      { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '6º Ano B', substituteTeacherName: 'Selecione o substituto' }
-    ];
-  }
-
-  // Default balanced distribution based on shift
-  const defaultClasses = shift === 'Vespertino'
-    ? ['6º Ano D', '7º Ano C', '8º Ano C', '9º Ano D', '6º Ano E']
-    : ['6º Ano A', '7º Ano B', '6º Ano A', '8º Ano A', '9º Ano C'];
-
-  const timeSlots = shift === 'Vespertino'
-    ? ['13:00 - 13:45', '13:45 - 14:30', '15:10 - 15:55', '15:55 - 16:40', '16:40 - 17:30']
-    : ['07:30 - 08:15', '08:15 - 09:00', '09:15 - 10:00', '10:00 - 10:45', '10:45 - 11:30'];
-
-  return [1, 2, 3, 4, 5].map((periodNumber, idx) => ({
-    periodNumber,
-    timeSlot: timeSlots[idx] || '07:30 - 08:15',
-    className: defaultClasses[idx] || 'Turma Regular',
-    substituteTeacherName: 'Selecione o substituto'
-  }));
+interface Teacher {
+  id: string;
+  name: string;
+  subject: string | null;
 }
+interface SchoolClass {
+  id: string;
+  name: string;
+  shiftKey: string | null;
+}
+interface Lesson {
+  class_id: string;
+  day: number;
+  period: number;
+  start: string;
+  end: string;
+  subject: string;
+  teacher: string;
+}
+
+const norm = (s?: string | null) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/^(prof(a|\.|essora|essor)?\.?\s+)/, '').trim();
+const hhmm = (t?: string | null) => (t ? String(t).slice(0, 5) : '');
+const overlaps = (a1: string, a2: string, b1: string, b2: string) => !!a1 && !!a2 && !!b1 && !!b2 && a1 < b2 && a2 > b1;
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const weekdayOf = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return y && m && d ? new Date(y, m - 1, d).getDay() : 0;
+};
+const fmtDate = (iso: string) => {
+  const [y, m, d] = (iso || '').slice(0, 10).split('-');
+  return y ? `${d}/${m}/${y}` : '—';
+};
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+const STATUS: Record<string, { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' | 'accent' }> = {
+  rascunho: { label: 'Rascunho', tone: 'warning' },
+  confirmada: { label: 'Confirmado', tone: 'success' },
+  realizada: { label: 'Realizado', tone: 'accent' },
+  cancelada: { label: 'Cancelado', tone: 'danger' },
+};
+
+function openPrint(title: string, body: string, landscape = false) {
+  const w = window.open('', '_blank', 'width=1100,height=900');
+  if (!w) return;
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+    <style>@page{size:A4 ${landscape ? 'landscape' : 'portrait'};margin:12mm}
+    body{font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#101828;margin:0}
+    .head{text-align:center;border-bottom:2px solid #101828;padding-bottom:6px;margin-bottom:10px}
+    h1{font-size:16px;margin:0;text-transform:uppercase}h2{font-size:14px;margin:4px 0 0}p{margin:3px 0}
+    table{width:100%;border-collapse:collapse}thead{display:table-header-group}tr{break-inside:avoid}
+    th,td{border:1px solid #667085;padding:6px;vertical-align:top;text-align:left}th{background:#F2F4F7}
+    .c{text-align:center}.muted{color:#667085}.na{color:#98A2B3;font-style:italic}ul{margin:0;padding-left:16px}
+    .sig{display:flex;justify-content:space-around;margin-top:56px}.sig div{border-top:1px solid #101828;width:220px;text-align:center;padding-top:4px}
+    </style></head><body>${body}<script>window.onload=function(){setTimeout(function(){window.print()},150)}</script></body></html>`);
+  w.document.close();
+  w.focus();
+}
+
+/* ------------------------------------------------------------------ */
 
 export function TeacherSubstitutionsTab({ organizationId }: TeacherSubstitutionsTabProps) {
-  // View mode: default is 'integrada' (both tables together), or user can toggle
-  const [layoutMode, setLayoutMode] = useState<'integrada' | 'apenas_disponibilidade' | 'apenas_quadros'>('integrada');
+  const thisYear = new Date().getFullYear();
+  const [orgId, setOrgId] = useState<string | null>(null);
+  const [schoolName, setSchoolName] = useState('');
+  const [year, setYear] = useState(thisYear);
+  const [shiftKey, setShiftKey] = useState(SHIFTS[0].key);
+  const [view, setView] = useState<'disponibilidade' | 'quadros'>('disponibilidade');
 
-  const [substitutions, setSubstitutions] = useState<TeacherSubstitution[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [baseError, setBaseError] = useState<string | null>(null);
 
-  // Filters for Availability Matrix
-  const [academicYear, setAcademicYear] = useState<string>('2026');
-  const [selectedShift, setSelectedShift] = useState<'Matutino' | 'Vespertino'>('Matutino');
-  const [validityPeriod, setValidityPeriod] = useState<string>('2026/1 - Julho a Dezembro');
+  const [toast, setToast] = useState<{ text: string; tone: 'success' | 'danger' | 'info' } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
-  // Drag and Drop active states
-  const [draggedTeacher, setDraggedTeacher] = useState<AvailableTeacherSlot & { day?: string; period?: number } | null>(null);
-  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
-
-  // Availability Matrix State: Record<DayOfWeek, Record<PeriodNumber, AvailableTeacherSlot[]>>
-  const [availabilityMatrix, setAvailabilityMatrix] = useState<Record<string, Record<number, AvailableTeacherSlot[]>>>(() => {
-    try {
-      const saved = localStorage.getItem(`classium_availability_matrix_${organizationId}`);
-      if (saved) return JSON.parse(saved);
-    } catch (_) {}
-    return {
-      'Segunda': {
-        1: [{ id: 'av-1', teacherName: 'Prof. Ana Paula', discipline: 'Matemática', origin: 'Projeto', observation: 'Projeto Olimpíada' }],
-        2: [{ id: 'av-2', teacherName: 'Prof. Marcos Vinicius', discipline: 'História', origin: 'Aula Residual', observation: 'Livre no horário' }],
-        3: [], 4: [], 5: []
-      },
-      'Terça': {
-        1: [], 2: [{ id: 'av-3', teacherName: 'Prof. Juliana Souza', discipline: 'Ciências', origin: 'Banco de Horas', observation: '' }], 3: [], 4: [], 5: []
-      },
-      'Quarta': { 1: [], 2: [], 3: [], 4: [], 5: [] },
-      'Quinta': { 1: [], 2: [], 3: [], 4: [], 5: [] },
-      'Sexta': { 1: [], 2: [], 3: [], 4: [], 5: [] }
-    };
-  });
-
-  // Modal to Add Availability Teacher
-  const [showAddAvModal, setShowAddAvModal] = useState(false);
-  const [targetDay, setTargetDay] = useState<string>('Segunda');
-  const [targetPeriod, setTargetPeriod] = useState<number>(1);
-  const [avTeacherName, setAvTeacherName] = useState<string>('');
-  const [avDiscipline, setAvDiscipline] = useState<string>('Matemática');
-  const [avOrigin, setAvOrigin] = useState<AvailableTeacherSlot['origin']>('Projeto');
-  const [avObs, setAvObs] = useState<string>('');
-
-  // Substitution Boards State
-  const [substitutionBoards, setSubstitutionBoards] = useState<SubstitutionBoard[]>(() => {
-    try {
-      const saved = localStorage.getItem(`classium_sub_boards_${organizationId}`);
-      if (saved) return JSON.parse(saved);
-    } catch (_) {}
-    return [
-      {
-        id: 'board-1',
-        organization_id: organizationId,
-        absentTeacherName: 'Carlos Eduardo',
-        subjectName: 'Português',
-        absenceDate: new Date().toISOString().split('T')[0],
-        shift: 'Matutino',
-        observation: 'Afastamento médico / Licença saúde',
-        status: 'confirmada',
-        items: [
-          { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '6º Ano A', substituteTeacherName: 'Fernando Dias' },
-          { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '7º Ano B', substituteTeacherName: 'Juliana Souza' },
-          { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '6º Ano A', substituteTeacherName: 'Sem substituto' },
-          { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '8º Ano A', substituteTeacherName: 'Fernando Dias' },
-          { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '9º Ano C', substituteTeacherName: 'Marcos Vinicius' }
-        ],
-        createdAt: new Date().toISOString()
+  /* ---------------- dados da escola ---------------- */
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const id = await resolveOrgId(organizationId);
+      if (!alive) return;
+      if (!id) {
+        setBaseError('Não foi possível identificar a escola. Saia e entre de novo.');
+        return;
       }
-    ];
-  });
-
-  // Modal to Create New Substitution Board
-  const [showNewBoardModal, setShowNewBoardModal] = useState(false);
-  const [boardAbsentTeacher, setBoardAbsentTeacher] = useState('');
-  const [boardSubject, setBoardSubject] = useState('Português');
-  const [boardDate, setBoardDate] = useState(new Date().toISOString().split('T')[0]);
-  const [boardShift, setBoardShift] = useState<'Matutino' | 'Vespertino' | 'Noturno'>('Matutino');
-  const [boardObservation, setBoardObservation] = useState('');
-  const [autoLoadedInfo, setAutoLoadedInfo] = useState<string | null>(null);
-  const [boardItems, setBoardItems] = useState<SubstitutionBoardItem[]>([
-    { periodNumber: 1, timeSlot: '07:30 - 08:15', className: '6º Ano A', substituteTeacherName: 'Fernando Dias' },
-    { periodNumber: 2, timeSlot: '08:15 - 09:00', className: '7º Ano B', substituteTeacherName: 'Juliana Souza' },
-    { periodNumber: 3, timeSlot: '09:15 - 10:00', className: '6º Ano A', substituteTeacherName: 'Selecione o substituto' },
-    { periodNumber: 4, timeSlot: '10:00 - 10:45', className: '8º Ano A', substituteTeacherName: 'Selecione o substituto' },
-    { periodNumber: 5, timeSlot: '10:45 - 11:30', className: '9º Ano C', substituteTeacherName: 'Selecione o substituto' }
-  ]);
-
-  // WhatsApp Dispatch Modal State
-  const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
-  const [whatsAppBoard, setWhatsAppBoard] = useState<SubstitutionBoard | null>(null);
-  const [whatsAppRecipient, setWhatsAppRecipient] = useState<string>('');
-  const [whatsAppPhone, setWhatsAppPhone] = useState<string>('5511988881234');
-  const [whatsAppMessage, setWhatsAppMessage] = useState<string>('');
-  const [copiedSuccess, setCopiedSuccess] = useState(false);
-
-  // Filter for boards in the view
-  const [boardFilterStatus, setBoardFilterStatus] = useState<'todos' | 'confirmada' | 'rascunho'>('todos');
-  const [boardSearchTerm, setBoardSearchTerm] = useState('');
-
-  // Load substitutions
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await teacherSubstitutionsService.getSubstitutions(organizationId);
-      setSubstitutions(data);
-      setErrorMsg(null);
-    } catch (err: any) {
-      console.error('Error loading substitutions:', err);
-      // Non-fatal, local boards will continue
-    } finally {
-      setLoading(false);
-    }
+      setOrgId(id);
+      const [header, tRes, cRes, sRes] = await Promise.all([
+        supabase.rpc('classium_school_header'),
+        supabase.rpc('classium_school_teachers', { p_org: id }),
+        supabase.from('classes').select('*').eq('organization_id', id),
+        supabase.from('class_schedules').select('class_id, day_of_week, period_number, start_time, end_time, discipline_name, teacher_name').eq('organization_id', id),
+      ]);
+      if (!alive) return;
+      const o: any = header.data?.organization || {};
+      setSchoolName(o.trade_name || o.name || '');
+      setTeachers(
+        (Array.isArray(tRes.data) ? tRes.data : [])
+          .map((t: any) => ({ id: t.staff_id, name: t.name || '', subject: t.subject || null }))
+          .filter((t: Teacher) => t.id && t.name),
+      );
+      setClasses(
+        ((cRes.data || []) as any[])
+          .filter((c) => !c.deleted_at)
+          .map((c) => ({ id: c.id, name: c.name || 'Turma', shiftKey: shiftKeyOf(c.shift) }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true })),
+      );
+      setLessons(
+        ((sRes.data || []) as any[]).map((r) => ({
+          class_id: r.class_id,
+          day: Number(r.day_of_week),
+          period: Number(r.period_number),
+          start: hhmm(r.start_time),
+          end: hhmm(r.end_time),
+          subject: r.discipline_name || '',
+          teacher: r.teacher_name || '',
+        })),
+      );
+    })().catch(() => alive && setBaseError('Não foi possível carregar os dados da escola.'));
+    return () => {
+      alive = false;
+    };
   }, [organizationId]);
 
-  useEffect(() => {
-    loadData();
-    const handleSync = () => loadData();
-    window.addEventListener('classium_substitutions_updated', handleSync);
-    return () => {
-      window.removeEventListener('classium_substitutions_updated', handleSync);
-    };
-  }, [loadData]);
+  const className = useCallback((id: string | null) => classes.find((c) => c.id === id)?.name || '', [classes]);
 
-  // Save availability matrix
-  const saveAvailabilityMatrix = (newMatrix: typeof availabilityMatrix) => {
-    setAvailabilityMatrix(newMatrix);
-    try {
-      localStorage.setItem(`classium_availability_matrix_${organizationId}`, JSON.stringify(newMatrix));
-      setSuccessMsg('Quadro de disponibilidade atualizado com sucesso!');
-      setTimeout(() => setSuccessMsg(null), 3000);
-    } catch (e) {
-      setErrorMsg('Erro ao salvar disponibilidade.');
-    }
-  };
-
-  const handleAddAvailability = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!avTeacherName.trim()) {
-      setErrorMsg('Informe o nome do professor disponível.');
-      return;
-    }
-
-    const daySlots = availabilityMatrix[targetDay] || { 1: [], 2: [], 3: [], 4: [], 5: [] };
-    const currentList = daySlots[targetPeriod] || [];
-
-    // Check duplicate in same cell
-    if (currentList.some(item => item.teacherName.toLowerCase() === avTeacherName.toLowerCase())) {
-      setErrorMsg('Este professor já está cadastrado nesta célula de horário.');
-      return;
-    }
-
-    const newItem: AvailableTeacherSlot = {
-      id: `av-${Date.now()}`,
-      teacherName: avTeacherName.trim(),
-      discipline: avDiscipline,
-      origin: avOrigin,
-      observation: avObs.trim()
-    };
-
-    const updatedMatrix = {
-      ...availabilityMatrix,
-      [targetDay]: {
-        ...daySlots,
-        [targetPeriod]: [...currentList, newItem]
-      }
-    };
-
-    saveAvailabilityMatrix(updatedMatrix);
-    setShowAddAvModal(false);
-    setAvTeacherName('');
-    setAvObs('');
-  };
-
-  const handleRemoveAvailability = (day: string, period: number, id: string) => {
-    const daySlots = availabilityMatrix[day] || { 1: [], 2: [], 3: [], 4: [], 5: [] };
-    const currentList = daySlots[period] || [];
-    const updatedList = currentList.filter(item => item.id !== id);
-
-    const updatedMatrix = {
-      ...availabilityMatrix,
-      [day]: {
-        ...daySlots,
-        [period]: updatedList
-      }
-    };
-
-    saveAvailabilityMatrix(updatedMatrix);
-  };
-
-  const handleDuplicateMatrix = () => {
-    setSuccessMsg('Quadro duplicado com sucesso para o novo período letivo!');
-    setTimeout(() => setSuccessMsg(null), 3000);
-  };
-
-  // ---------------------------------------------------------------------------
-  // AUTO-LOAD SCHEDULE WHEN ABSENT TEACHER OR DATE CHANGES
-  // ---------------------------------------------------------------------------
-  const handleAbsentTeacherChange = (teacherName: string, dateStr = boardDate, shift = boardShift) => {
-    setBoardAbsentTeacher(teacherName);
-    
-    // Auto-fill discipline if recognized
-    const match = KNOWN_TEACHERS.find(t => t.name.toLowerCase() === teacherName.toLowerCase() || teacherName.toLowerCase().includes(t.name.toLowerCase()));
-    if (match) {
-      setBoardSubject(match.subject);
-    }
-
-    if (!teacherName.trim()) {
-      setAutoLoadedInfo(null);
-      return;
-    }
-
-    const dayOfWeek = getDayOfWeekFromDate(dateStr);
-    const generated = generateTeacherSchedule(teacherName, dayOfWeek, shift);
-    setBoardItems(generated);
-    setAutoLoadedInfo(`Horário carregado automaticamente: ${generated.length} aulas alocadas para ${dayOfWeek} (${shift})`);
-  };
-
-  const handleDateChange = (newDate: string) => {
-    setBoardDate(newDate);
-    if (boardAbsentTeacher.trim()) {
-      const dayOfWeek = getDayOfWeekFromDate(newDate);
-      const generated = generateTeacherSchedule(boardAbsentTeacher, dayOfWeek, boardShift);
-      setBoardItems(generated);
-      setAutoLoadedInfo(`Horário atualizado para ${dayOfWeek} (${boardShift}): ${generated.length} aulas.`);
-    }
-  };
-
-  const handleShiftChange = (newShift: 'Matutino' | 'Vespertino' | 'Noturno') => {
-    setBoardShift(newShift);
-    if (boardAbsentTeacher.trim()) {
-      const dayOfWeek = getDayOfWeekFromDate(boardDate);
-      const generated = generateTeacherSchedule(boardAbsentTeacher, dayOfWeek, newShift);
-      setBoardItems(generated);
-      setAutoLoadedInfo(`Horário recalculado para o turno ${newShift}.`);
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // DRAG & DROP ON REGISTERED BOARDS
-  // ---------------------------------------------------------------------------
-  const handleAssignSubstituteToBoard = (boardId: string, periodNumber: number, substituteName: string) => {
-    const updated = substitutionBoards.map(board => {
-      if (board.id !== boardId) return board;
-      const newItems = board.items.map(item => {
-        if (item.periodNumber === periodNumber) {
-          return { ...item, substituteTeacherName: substituteName };
-        }
-        return item;
-      });
-      return { ...board, items: newItems };
-    });
-
-    setSubstitutionBoards(updated);
-    try {
-      localStorage.setItem(`classium_sub_boards_${organizationId}`, JSON.stringify(updated));
-    } catch (_) {}
-
-    setSuccessMsg(`Professor(a) ${substituteName} alocado(a) com sucesso para o ${periodNumber}º horário!`);
-    setTimeout(() => setSuccessMsg(null), 3500);
-
-    // Sync to remote service in background
-    const targetBoard = updated.find(b => b.id === boardId);
-    if (targetBoard) {
-      const targetItem = targetBoard.items.find(i => i.periodNumber === periodNumber);
-      if (targetItem) {
-        teacherSubstitutionsService.createSubstitution({
-          organization_id: organizationId,
-          absent_teacher_id: `abs-${Date.now()}`,
-          absent_teacher_name: targetBoard.absentTeacherName,
-          substitute_teacher_id: `sub-${Date.now()}`,
-          substitute_teacher_name: substituteName,
-          class_id: 'c-drag-drop',
-          class_name: targetItem.className,
-          subject_name: targetBoard.subjectName,
-          substitution_date: targetBoard.absenceDate,
-          time_slot: targetItem.timeSlot,
-          period_number: periodNumber,
-          reason: targetBoard.observation || 'Alocação direta por arrasto (Disponibilidade)',
-          status: 'aceita'
-        }).catch(err => console.warn('Background sync warning:', err));
-      }
-    }
-  };
-
-  // Save new board
-  const handleSaveBoard = (status: SubstitutionBoard['status']) => {
-    if (!boardAbsentTeacher.trim()) {
-      setErrorMsg('Informe o nome do professor ausente.');
-      return;
-    }
-
-    const newBoard: SubstitutionBoard = {
-      id: `board-${Date.now()}`,
-      organization_id: organizationId,
-      absentTeacherName: boardAbsentTeacher.trim(),
-      subjectName: boardSubject,
-      absenceDate: boardDate,
-      shift: boardShift,
-      observation: boardObservation,
-      status,
-      items: boardItems,
-      createdAt: new Date().toISOString()
-    };
-
-    const updated = [newBoard, ...substitutionBoards];
-    setSubstitutionBoards(updated);
-    try {
-      localStorage.setItem(`classium_sub_boards_${organizationId}`, JSON.stringify(updated));
-    } catch (_) {}
-
-    // Sync each allocated substitution
-    boardItems.forEach(async (item, idx) => {
-      if (item.substituteTeacherName && item.substituteTeacherName !== 'Selecione o substituto' && item.substituteTeacherName !== 'Sem substituto') {
-        try {
-          await teacherSubstitutionsService.createSubstitution({
-            organization_id: organizationId,
-            absent_teacher_id: `abs-${Date.now()}`,
-            absent_teacher_name: boardAbsentTeacher.trim(),
-            substitute_teacher_id: `sub-${Date.now()}-${idx}`,
-            substitute_teacher_name: item.substituteTeacherName,
-            class_id: 'c-gen',
-            class_name: item.className,
-            subject_name: boardSubject,
-            substitution_date: boardDate,
-            time_slot: item.timeSlot,
-            period_number: item.periodNumber,
-            reason: boardObservation || 'Cobertura de aula regimental',
-            status: status === 'confirmada' ? 'aceita' : 'pendente'
-          });
-        } catch (e) {
-          console.warn('Failed to sync substitution to remote:', e);
-        }
-      }
-    });
-
-    setSuccessMsg(`Quadro de substituição ${status === 'confirmada' ? 'confirmado e publicado' : 'salvo como rascunho'} com sucesso!`);
-    setShowNewBoardModal(false);
-    setBoardAbsentTeacher('');
-    setBoardObservation('');
-    setAutoLoadedInfo(null);
-    loadData();
-    setTimeout(() => setSuccessMsg(null), 4000);
-  };
-
-  const handleDeleteBoard = (id: string) => {
-    if (!confirm('Deseja realmente remover este quadro de substituição?')) return;
-    const updated = substitutionBoards.filter(b => b.id !== id);
-    setSubstitutionBoards(updated);
-    try {
-      localStorage.setItem(`classium_sub_boards_${organizationId}`, JSON.stringify(updated));
-      setSuccessMsg('Quadro removido com sucesso.');
-      setTimeout(() => setSuccessMsg(null), 3000);
-    } catch (_) {}
-  };
-
-  // ---------------------------------------------------------------------------
-  // DISPATCH NOTIFICATIONS: CLASSIUM SYSTEM & WHATSAPP
-  // ---------------------------------------------------------------------------
-  const handleSendClassiumNotification = (board: SubstitutionBoard) => {
-    const validSubs = board.items.filter(i => 
-      i.substituteTeacherName && 
-      i.substituteTeacherName !== 'Selecione o substituto' && 
-      i.substituteTeacherName !== 'Sem substituto'
-    );
-
-    const now = new Date().toISOString();
-    
-    // Update board in local state
-    const updated = substitutionBoards.map(b => b.id === board.id ? { ...b, classiumNotifiedAt: now } : b);
-    setSubstitutionBoards(updated);
-    try {
-      localStorage.setItem(`classium_sub_boards_${organizationId}`, JSON.stringify(updated));
-      
-      // Store in system notifications
-      const notifsKey = `classium_notifications_${organizationId}`;
-      const existingNotifs = JSON.parse(localStorage.getItem(notifsKey) || '[]');
-      const newNotif = {
-        id: `notif-${Date.now()}`,
-        type: 'substituicao_docente',
-        title: `📢 Substituição de Aula: Prof. ${board.absentTeacherName} (${board.subjectName})`,
-        body: `Quadro oficial para ${board.absenceDate} (${board.shift}) confirmado. ${validSubs.length} aula(s) cobertas.`,
-        data: { boardId: board.id, absenceDate: board.absenceDate },
-        created_at: now
-      };
-      localStorage.setItem(notifsKey, JSON.stringify([newNotif, ...existingNotifs]));
-    } catch (_) {}
-
-    window.dispatchEvent(new CustomEvent('classium_substitutions_updated'));
-    window.dispatchEvent(new CustomEvent('classium_notification_created'));
-
-    setSuccessMsg(`Notificação enviada com sucesso no Sistema Classium para ${validSubs.length} docente(s) e registrado no Portal do Professor!`);
-    setTimeout(() => setSuccessMsg(null), 4000);
-  };
-
-  const handleOpenWhatsAppModal = (board: SubstitutionBoard) => {
-    setWhatsAppBoard(board);
-    
-    // Find first allocated substitute teacher or absent teacher
-    const firstSub = board.items.find(i => 
-      i.substituteTeacherName && 
-      i.substituteTeacherName !== 'Selecione o substituto' && 
-      i.substituteTeacherName !== 'Sem substituto'
-    );
-    
-    const recipientName = firstSub ? firstSub.substituteTeacherName : board.absentTeacherName;
-    setWhatsAppRecipient(recipientName);
-
-    // Look up default phone
-    const known = KNOWN_TEACHERS.find(t => t.name.toLowerCase().includes(recipientName.toLowerCase()));
-    setWhatsAppPhone(known?.phone || '5511988881234');
-
-    buildWhatsAppMessageText(board, recipientName);
-    setShowWhatsAppModal(true);
-    setCopiedSuccess(false);
-  };
-
-  const buildWhatsAppMessageText = (board: SubstitutionBoard, recipientName: string) => {
-    const dayOfWeek = getDayOfWeekFromDate(board.absenceDate);
-    const assignedClasses = board.items
-      .filter(i => i.substituteTeacherName.toLowerCase().includes(recipientName.toLowerCase()))
-      .map(i => `• *${i.timeSlot}* (${i.periodNumber}º Horário): *${i.className}*`)
-      .join('\n');
-
-    const msg = `🏛️ *CLASSIUM — GESTÃO PEDAGÓGICA*
-📢 *COMUNICADO OFICIAL DE COBERTURA DE AULA*
-
-Olá, Professor(a) *${recipientName}*!
-Você foi escalado(a) para cobertura de aula conforme homologado pela coordenação pedagógica:
-
-📅 *Data:* ${board.absenceDate} (${dayOfWeek})
-⏰ *Turno:* ${board.shift}
-👤 *Professor(a) Ausente:* ${board.absentTeacherName}
-📚 *Disciplina:* ${board.subjectName}
-
-📋 *Suas Aulas Designadas:*
-${assignedClasses || '• Conforme cronograma oficial do turno.'}
-
-${board.observation ? `📝 *Observação Interna:* ${board.observation}\n` : ''}
-Agradecemos sua colaboração e compromisso com nossos estudantes!
-_Sistema Classium — Gestão Escolar Integrada_`;
-
-    setWhatsAppMessage(msg);
-  };
-
-  const handleRecipientChange = (name: string) => {
-    setWhatsAppRecipient(name);
-    const known = KNOWN_TEACHERS.find(t => t.name.toLowerCase().includes(name.toLowerCase()));
-    if (known?.phone) {
-      setWhatsAppPhone(known.phone);
-    }
-    if (whatsAppBoard) {
-      buildWhatsAppMessageText(whatsAppBoard, name);
-    }
-  };
-
-  const handleSendViaWhatsAppWeb = () => {
-    if (!whatsAppBoard) return;
-    const cleanPhone = (whatsAppPhone || '').replace(/\D/g, '');
-    const encoded = encodeURIComponent(whatsAppMessage);
-    const url = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encoded}`;
-    
-    // Update notified badge
-    const updated = substitutionBoards.map(b => b.id === whatsAppBoard.id ? { ...b, whatsappNotifiedAt: new Date().toISOString() } : b);
-    setSubstitutionBoards(updated);
-    try {
-      localStorage.setItem(`classium_sub_boards_${organizationId}`, JSON.stringify(updated));
-    } catch (_) {}
-
-    window.open(url, '_blank');
-    setShowWhatsAppModal(false);
-    setSuccessMsg('Janela do WhatsApp aberta e mensagem pronta para envio!');
-    setTimeout(() => setSuccessMsg(null), 3000);
-  };
-
-  const handleCopyWhatsAppText = () => {
-    navigator.clipboard.writeText(whatsAppMessage);
-    setCopiedSuccess(true);
-    setTimeout(() => setCopiedSuccess(false), 2500);
-  };
-
-  const timeSlotsConfig = [
-    { period: 1, label: '1º horário', time: '07:30 - 08:15' },
-    { period: 2, label: '2º horário', time: '08:15 - 09:00' },
-    { period: 3, label: '3º horário', time: '09:15 - 10:00' },
-    { period: 4, label: '4º horário', time: '10:00 - 10:45' },
-    { period: 5, label: '5º horário', time: '10:45 - 11:30' }
-  ];
-
-  const daysOfWeek = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'];
-
-  // Current day of week for the board modal
-  const boardDayOfWeek = useMemo(() => getDayOfWeekFromDate(boardDate), [boardDate]);
-
-  // Filtered boards
-  const filteredBoards = useMemo(() => {
-    return substitutionBoards.filter(b => {
-      if (boardFilterStatus !== 'todos' && b.status !== boardFilterStatus) return false;
-      if (boardSearchTerm.trim()) {
-        const term = boardSearchTerm.toLowerCase();
-        const matchesName = b.absentTeacherName.toLowerCase().includes(term);
-        const matchesSubject = b.subjectName.toLowerCase().includes(term);
-        const matchesItem = b.items.some(i => 
-          i.className.toLowerCase().includes(term) || 
-          i.substituteTeacherName.toLowerCase().includes(term)
-        );
-        return matchesName || matchesSubject || matchesItem;
-      }
-      return true;
-    });
-  }, [substitutionBoards, boardFilterStatus, boardSearchTerm]);
+  /** Em que turma o professor dá aula neste dia/horário (pela grade do Horário de Aula) */
+  const busyAt = useCallback(
+    (teacherName: string, day: number, start: string, end: string, ignoreClassId?: string | null) => {
+      const t = norm(teacherName);
+      if (!t) return null;
+      const l = lessons.find((x) => x.day === day && norm(x.teacher) === t && overlaps(start, end, x.start, x.end) && x.class_id !== ignoreClassId);
+      return l ? className(l.class_id) || 'outra turma' : null;
+    },
+    [lessons, className],
+  );
 
   return (
     <div className="space-y-6 text-left">
-      {/* Header */}
-      <div className="bg-white border border-slate-200/90 p-6 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="p-2 bg-indigo-50 text-indigo-700 rounded-xl border border-indigo-100">
-              <Users className="w-5 h-5" />
+      <Card>
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+              <Users className="h-5 w-5" />
             </span>
-            <h3 className="font-serif font-bold text-xl text-slate-900">
-              Substituições de Professores & Cobertura de Aulas
-            </h3>
-          </div>
-          <p className="text-xs text-slate-600 max-w-2xl">
-            Gestão unificada de disponibilidade docente (projetos e aulas residuais) integrada aos quadros oficiais de substituição com alocação por arrasto e disparo via WhatsApp e Sistema.
-          </p>
-        </div>
-
-        {/* Layout mode switcher */}
-        <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200 shrink-0">
-          <button
-            onClick={() => setLayoutMode('integrada')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-              layoutMode === 'integrada'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-            title="Exibe a Lista de Projetos e o Quadro de Substituição integrados na mesma página"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Visão Integrada</span>
-          </button>
-          <button
-            onClick={() => setLayoutMode('apenas_disponibilidade')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              layoutMode === 'apenas_disponibilidade'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            📋 Disponibilidade
-          </button>
-          <button
-            onClick={() => setLayoutMode('apenas_quadros')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              layoutMode === 'apenas_quadros'
-                ? 'bg-blue-900 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            📊 Quadros ({substitutionBoards.length})
-          </button>
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-800 flex items-center justify-between shadow-xs">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-          <button onClick={() => setErrorMsg(null)}><XCircle className="w-4 h-4" /></button>
-        </div>
-      )}
-
-      {successMsg && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-800 flex items-center justify-between shadow-xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="font-medium">{successMsg}</span>
-          </div>
-          <button onClick={() => setSuccessMsg(null)}><XCircle className="w-4 h-4" /></button>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* PARTE 1: TABELA DE DISPONIBILIDADE (PROJETOS & RESIDUAIS) */}
-      {/* ========================================================= */}
-      {(layoutMode === 'integrada' || layoutMode === 'apenas_disponibilidade') && (
-        <div className="space-y-6">
-          {/* Filters Bar */}
-          <div className="bg-white border border-slate-200/90 rounded-3xl p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Ano Letivo</label>
-              <select
-                value={academicYear}
-                onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600"
-              >
-                <option value="2026">2026</option>
-                <option value="2027">2027</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Turno</label>
-              <select
-                value={selectedShift}
-                onChange={(e) => setSelectedShift(e.target.value as any)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600"
-              >
-                <option value="Matutino">Turno Matutino (07:30 - 11:30)</option>
-                <option value="Vespertino">Turno Vespertino (13:00 - 17:30)</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Período de Vigência</label>
-              <input
-                type="text"
-                value={validityPeriod}
-                onChange={(e) => setValidityPeriod(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-600"
-              />
+            <div>
+              <h2 className="text-[17px] font-semibold text-[var(--text-heading)]">Substituição de professores</h2>
+              <p className="text-[13px] text-[var(--text-muted)]">Professores disponíveis por horário e quadros para cobrir as ausências.</p>
             </div>
           </div>
-
-          {/* Matrix Container */}
-          <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <span className="text-[10px] font-mono text-blue-900 font-bold uppercase tracking-widest block">
-                  Escola Ativa • {validityPeriod}
-                </span>
-                <h4 className="font-serif font-bold text-lg text-slate-900 flex items-center gap-2">
-                  <span>LISTA DE PROJETO / SUBSTITUIÇÃO E/OU AULAS RESIDUAIS ({selectedShift})</span>
-                </h4>
-                <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
-                  <GripVertical className="w-3.5 h-3.5 text-blue-600" />
-                  <span className="font-medium text-slate-700">Dica:</span>
-                  <span>Você pode <strong>arrastar</strong> qualquer professor disponível daqui para preencher vagas na tabela de substituição abaixo.</span>
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={handleDuplicateMatrix}
-                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
-                  title="Duplicar para outro período"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Duplicar Quadro</span>
-                </button>
-                <button
-                  onClick={() => window.print()}
-                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
-                  title="Imprimir"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir</span>
-                </button>
-                <button
-                  onClick={() => setSuccessMsg('Quadro de disponibilidade exportado em PDF com sucesso!')}
-                  className="px-3 py-2 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm"
-                >
-                  <Download className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Exportar PDF</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Weekly Availability Table with Draggable Teachers */}
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse border border-slate-200 text-xs">
-                <thead>
-                  <tr className="bg-slate-900 text-white text-center">
-                    <th className="border border-slate-700 p-3 w-36 font-serif">Horário</th>
-                    {daysOfWeek.map(day => (
-                      <th key={day} className="border border-slate-700 p-3 font-serif">{day}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {timeSlotsConfig.map(slot => (
-                    <tr key={slot.period} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="border border-slate-200 p-3 text-center bg-slate-50 font-bold text-slate-800">
-                        <div>{slot.label}</div>
-                        <div className="text-[10px] text-slate-500 font-mono mt-0.5">{slot.time}</div>
-                      </td>
-
-                      {daysOfWeek.map(day => {
-                        const cellTeachers = (availabilityMatrix[day] && availabilityMatrix[day][slot.period]) || [];
-                        return (
-                          <td key={day} className="border border-slate-200 p-2.5 align-top space-y-2">
-                            <div className="space-y-1.5 min-h-[70px]">
-                              {cellTeachers.map(t => (
-                                <div
-                                  key={t.id}
-                                  draggable={true}
-                                  onDragStart={(e) => {
-                                    e.dataTransfer.setData('text/plain', t.teacherName);
-                                    e.dataTransfer.setData('application/json', JSON.stringify({
-                                      teacherName: t.teacherName,
-                                      discipline: t.discipline,
-                                      origin: t.origin,
-                                      day,
-                                      period: slot.period
-                                    }));
-                                    setDraggedTeacher({ ...t, day, period: slot.period });
-                                  }}
-                                  onDragEnd={() => setDraggedTeacher(null)}
-                                  className="p-2 bg-blue-50/80 hover:bg-blue-100/90 border border-blue-200 rounded-xl flex items-start justify-between gap-1.5 group cursor-grab active:cursor-grabbing transition-all hover:shadow-md hover:border-blue-400 select-none"
-                                  title="Clique e arraste este professor para alocar na tabela de substituição abaixo"
-                                >
-                                  <div className="flex items-start gap-1.5 min-w-0">
-                                    <GripVertical className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
-                                    <div className="space-y-0.5 min-w-0">
-                                      <p className="font-bold text-slate-900 text-xs truncate">{t.teacherName}</p>
-                                      <div className="flex items-center gap-1 flex-wrap">
-                                        <span className="text-[9px] bg-blue-900 text-white px-1.5 py-0.2 rounded font-medium">{t.discipline}</span>
-                                        <span className="text-[9px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-semibold">{t.origin}</span>
-                                      </div>
-                                      {t.observation && (
-                                        <p className="text-[9px] text-slate-500 italic truncate">{t.observation}</p>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <button
-                                    onClick={() => handleRemoveAvailability(day, slot.period, t.id)}
-                                    className="text-slate-400 hover:text-rose-600 p-1 opacity-0 group-hover:opacity-100 transition-opacity"
-                                    title="Remover disponibilidade"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-
-                            <button
-                              onClick={() => {
-                                setTargetDay(day);
-                                setTargetPeriod(slot.period);
-                                setShowAddAvModal(true);
-                              }}
-                              className="w-full py-1.5 px-2 bg-slate-100 hover:bg-blue-900 hover:text-white text-slate-600 rounded-lg text-[11px] font-bold border border-slate-200/80 transition-all flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3 text-amber-500" />
-                              <span>Adicionar</span>
-                            </button>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Visual Connector / Drag Zone Guide (Shown in integrated layout) */}
-      {layoutMode === 'integrada' && (
-        <div className="relative py-2 flex items-center justify-center">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-dashed border-indigo-200"></div>
-          </div>
-          <div className="relative bg-indigo-50 border border-indigo-200/90 text-indigo-900 px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 shadow-xs">
-            <ArrowDown className="w-3.5 h-3.5 text-indigo-600 animate-bounce" />
-            <span>SUB-ABA INTEGRADA: QUADRO DE SUBSTITUIÇÃO ABAIXO (Arraste professores daqui para baixo)</span>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* PARTE 2: SUB-ABA DOS QUADROS DE SUBSTITUIÇÃO              */}
-      {/* ========================================================= */}
-      {(layoutMode === 'integrada' || layoutMode === 'apenas_quadros') && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="p-1.5 bg-blue-100 text-blue-900 rounded-lg">
-                  <Calendar className="w-4 h-4" />
-                </span>
-                <h4 className="font-serif font-bold text-lg text-slate-900">
-                  Quadros de Substituição Efetiva & Cobertura de Aulas
-                </h4>
-              </div>
-              <p className="text-xs text-slate-600 max-w-xl">
-                Tabelas de substituição vinculadas à ausência dos docentes. Arraste professores da tabela acima diretamente para a coluna "Professor Substituto" para alocação imediata.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => {
-                  setShowNewBoardModal(true);
-                  if (boardAbsentTeacher) {
-                    handleAbsentTeacherChange(boardAbsentTeacher);
-                  }
-                }}
-                className="px-4 py-2.5 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-2 cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4 text-amber-300" />
-                <span>+ Criar nova tabela de substituição</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex h-11 items-center gap-1 rounded-full border border-[var(--border)] px-1">
+              <button type="button" aria-label="Ano anterior" onClick={() => setYear((y) => Math.max(2000, y - 1))} className="rounded-full p-1.5 hover:bg-[var(--bg-card-alt)]">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-[48px] text-center text-[14px] font-semibold tabular-nums text-[var(--text-heading)]">{year}</span>
+              <button type="button" aria-label="Próximo ano" onClick={() => setYear((y) => Math.min(2100, y + 1))} className="rounded-full p-1.5 hover:bg-[var(--bg-card-alt)]">
+                <ChevronRight className="h-4 w-4" />
               </button>
             </div>
-          </div>
-
-          {/* Boards List Container */}
-          <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-2">
-                <h4 className="font-bold text-sm text-slate-900">
-                  Quadros Cadastrados ({filteredBoards.length})
-                </h4>
-                {substitutionBoards.some(b => b.classiumNotifiedAt) && (
-                  <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full font-semibold">
-                    Notificações Ativas
-                  </span>
-                )}
-              </div>
-
-              {/* Status and Search filter */}
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <div className="relative flex-1 sm:w-48">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    placeholder="Filtrar professor/turma..."
-                    value={boardSearchTerm}
-                    onChange={(e) => setBoardSearchTerm(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
-                  <button
-                    onClick={() => setBoardFilterStatus('todos')}
-                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition-all ${
-                      boardFilterStatus === 'todos' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Todos
-                  </button>
-                  <button
-                    onClick={() => setBoardFilterStatus('confirmada')}
-                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition-all ${
-                      boardFilterStatus === 'confirmada' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Confirmadas
-                  </button>
-                  <button
-                    onClick={() => setBoardFilterStatus('rascunho')}
-                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition-all ${
-                      boardFilterStatus === 'rascunho' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Rascunhos
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {filteredBoards.length === 0 ? (
-              <div className="py-12 text-center space-y-2">
-                <UserX className="w-10 h-10 text-slate-300 mx-auto" />
-                <p className="text-xs font-semibold text-slate-700">Nenhum quadro de substituição encontrado.</p>
-                <p className="text-[11px] text-slate-500">Clique em "+ Criar nova tabela de substituição" para iniciar o registro.</p>
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {filteredBoards.map(board => (
-                  <div 
-                    key={board.id} 
-                    className="p-5 bg-slate-50/70 border border-slate-200 rounded-2xl space-y-4 hover:border-slate-300 transition-all shadow-xs"
-                  >
-                    {/* Header info & Action Buttons */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border ${
-                            board.status === 'confirmada' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
-                            board.status === 'realizada' ? 'bg-blue-50 text-blue-800 border-blue-200' :
-                            board.status === 'cancelada' ? 'bg-rose-50 text-rose-800 border-rose-200' :
-                            'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}>
-                            {board.status.toUpperCase()}
-                          </span>
-                          <span className="font-mono text-xs font-bold text-slate-800">
-                            Data: {board.absenceDate} ({getDayOfWeekFromDate(board.absenceDate)}) • Turno: {board.shift}
-                          </span>
-                          {board.classiumNotifiedAt && (
-                            <span className="text-[10px] bg-indigo-50 border border-indigo-200 text-indigo-700 px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <CheckCheck className="w-3 h-3 text-indigo-600" />
-                              Classium Notificado
-                            </span>
-                          )}
-                          {board.whatsappNotifiedAt && (
-                            <span className="text-[10px] bg-emerald-50 border border-emerald-200 text-emerald-700 px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <MessageSquare className="w-3 h-3 text-emerald-600" />
-                              WhatsApp Enviado
-                            </span>
-                          )}
-                        </div>
-                        <h5 className="font-serif font-bold text-base text-slate-900 mt-1">
-                          Professor Ausente: <span className="text-blue-900">{board.absentTeacherName}</span> ({board.subjectName})
-                        </h5>
-                      </div>
-
-                      {/* ACTION BUTTONS (As requested: Enviar Classium, Enviar WhatsApp, Imprimir, Lixeira) */}
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {/* Enviar WhatsApp Button */}
-                        <button
-                          onClick={() => handleOpenWhatsAppModal(board)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-xs"
-                          title="Enviar aviso oficial via WhatsApp"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5 fill-current" />
-                          <span>Enviar WhatsApp</span>
-                        </button>
-
-                        {/* Enviar Sistema Classium Button */}
-                        <button
-                          onClick={() => handleSendClassiumNotification(board)}
-                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-xs"
-                          title="Disparar notificação no Sistema Classium / Portal do Professor"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>Enviar Sistema Classium</span>
-                        </button>
-
-                        {/* Imprimir Button */}
-                        <button 
-                          onClick={() => window.print()}
-                          className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1 cursor-pointer transition-all shadow-xs"
-                          title="Imprimir quadro de substituição"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Imprimir</span>
-                        </button>
-
-                        {/* Lixeira Button */}
-                        <button
-                          onClick={() => handleDeleteBoard(board.id)}
-                          className="p-1.5 bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-xl border border-slate-200 cursor-pointer transition-all shadow-xs"
-                          title="Excluir quadro de substituição"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Table of items with interactive Drop Zone */}
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse border border-slate-200 text-xs bg-white rounded-xl">
-                        <thead>
-                          <tr className="bg-slate-900 text-white">
-                            <th className="border border-slate-700 p-2.5 text-left w-36">Turma</th>
-                            <th className="border border-slate-700 p-2.5 text-left w-48">Horário</th>
-                            <th className="border border-slate-700 p-2.5 text-left">
-                              Professor substituto <span className="text-[10px] font-normal text-slate-300">(Solte aqui o professor arrastado)</span>
-                            </th>
-                            <th className="border border-slate-700 p-2.5 text-center w-28">Ação Rápida</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {board.items.map((item) => {
-                            const isAllocated = item.substituteTeacherName && 
-                              item.substituteTeacherName !== 'Selecione o substituto' && 
-                              item.substituteTeacherName !== 'Sem substituto';
-                            
-                            const isOver = dropTargetKey === `${board.id}_${item.periodNumber}`;
-
-                            return (
-                              <tr 
-                                key={item.periodNumber} 
-                                className={`transition-colors ${
-                                  isOver ? 'bg-indigo-50 border-indigo-400' : 'hover:bg-slate-50'
-                                }`}
-                              >
-                                <td className="border border-slate-200 p-2.5 font-bold text-slate-900">
-                                  {item.className}
-                                </td>
-                                <td className="border border-slate-200 p-2.5 font-mono text-slate-600">
-                                  {item.timeSlot} ({item.periodNumber}º horário)
-                                </td>
-                                
-                                {/* Drop Target Cell */}
-                                <td 
-                                  onDragOver={(e) => {
-                                    e.preventDefault();
-                                    e.dataTransfer.dropEffect = 'copy';
-                                    setDropTargetKey(`${board.id}_${item.periodNumber}`);
-                                  }}
-                                  onDragLeave={() => {
-                                    if (dropTargetKey === `${board.id}_${item.periodNumber}`) {
-                                      setDropTargetKey(null);
-                                    }
-                                  }}
-                                  onDrop={(e) => {
-                                    e.preventDefault();
-                                    setDropTargetKey(null);
-                                    let droppedName = '';
-                                    try {
-                                      const jsonStr = e.dataTransfer.getData('application/json');
-                                      if (jsonStr) {
-                                        const parsed = JSON.parse(jsonStr);
-                                        droppedName = parsed.teacherName;
-                                      }
-                                    } catch (_) {}
-                                    if (!droppedName) {
-                                      droppedName = e.dataTransfer.getData('text/plain') || draggedTeacher?.teacherName || '';
-                                    }
-                                    if (droppedName) {
-                                      handleAssignSubstituteToBoard(board.id, item.periodNumber, droppedName);
-                                    }
-                                  }}
-                                  className={`border border-slate-200 p-2.5 transition-all ${
-                                    isOver ? 'bg-indigo-100/70 border-2 border-dashed border-indigo-600 ring-2 ring-indigo-400/30' : ''
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 ${
-                                      isAllocated
-                                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                        : item.substituteTeacherName === 'Sem substituto'
-                                        ? 'bg-slate-100 text-slate-600 border border-slate-200'
-                                        : 'bg-amber-100 text-amber-900 border border-amber-300'
-                                    }`}>
-                                      {isAllocated && <Check className="w-3.5 h-3.5 text-emerald-600" />}
-                                      <span>{item.substituteTeacherName}</span>
-                                    </span>
-
-                                    {isOver && (
-                                      <span className="text-[10px] text-indigo-700 font-bold animate-pulse">
-                                        Solte para alocar!
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-
-                                {/* Quick Action (Select or clear) */}
-                                <td className="border border-slate-200 p-2 text-center">
-                                  <div className="flex items-center justify-center gap-1">
-                                    <select
-                                      value={item.substituteTeacherName}
-                                      onChange={(e) => handleAssignSubstituteToBoard(board.id, item.periodNumber, e.target.value)}
-                                      className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-800 font-medium focus:outline-none focus:border-blue-600"
-                                    >
-                                      <option value={item.substituteTeacherName}>{item.substituteTeacherName}</option>
-                                      <option value="Sem substituto">Sem substituto</option>
-                                      <optgroup label="Professores Disponíveis (Projetos/Residuais)">
-                                        {((availabilityMatrix[getDayOfWeekFromDate(board.absenceDate)] || {})[item.periodNumber] || []).map(av => (
-                                          <option key={av.id} value={av.teacherName}>
-                                            ⭐ {av.teacherName} ({av.discipline} - {av.origin})
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                      <optgroup label="Demais Docentes">
-                                        {KNOWN_TEACHERS.map(t => (
-                                          <option key={t.name} value={t.name}>{t.name} ({t.subject})</option>
-                                        ))}
-                                      </optgroup>
-                                    </select>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {board.observation && (
-                      <p className="text-xs text-slate-500 italic bg-white p-2.5 rounded-xl border border-slate-200/80">
-                        Observação: {board.observation}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+            <select aria-label="Turno" value={shiftKey} onChange={(e) => setShiftKey(e.target.value)} className={cx(inputCls, 'h-11 !w-auto py-0')}>
+              {SHIFTS.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL: ADICIONAR DISPONIBILIDADE NA CÉLULA                */}
-      {/* ========================================================= */}
-      {showAddAvModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-slate-200 p-6 rounded-3xl max-w-md w-full space-y-4 shadow-2xl animate-scale-up text-left">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h4 className="font-serif font-bold text-base text-slate-900">
-                Adicionar Professor Disponível ({targetDay} - {targetPeriod}º horário)
-              </h4>
-              <button onClick={() => setShowAddAvModal(false)} className="text-slate-400 hover:text-slate-700">
-                <XCircle className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddAvailability} className="space-y-3.5 text-xs">
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Nome do Professor</label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Prof. Carlos Eduardo ou escolha da lista"
-                    value={avTeacherName}
-                    onChange={(e) => setAvTeacherName(e.target.value)}
-                    list="teachers-suggestions"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 focus:outline-none focus:border-blue-600"
-                  />
-                  <datalist id="teachers-suggestions">
-                    {KNOWN_TEACHERS.map(t => (
-                      <option key={t.name} value={t.name}>{t.subject}</option>
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Disciplina / Área</label>
-                  <input
-                    type="text"
-                    required
-                    value={avDiscipline}
-                    onChange={(e) => setAvDiscipline(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Origem da Disponibilidade</label>
-                  <select
-                    value={avOrigin}
-                    onChange={(e) => setAvOrigin(e.target.value as any)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold"
-                  >
-                    <option value="Projeto">Projeto</option>
-                    <option value="Aula Residual">Aula Residual</option>
-                    <option value="Banco de Horas">Banco de Horas</option>
-                    <option value="Outra Condição">Outra Condição</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Observações Pertinentes</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Disponível para exatas ou reforço"
-                  value={avObs}
-                  onChange={(e) => setAvObs(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900"
-                />
-              </div>
-
-              <div className="pt-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddAvModal(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white rounded-xl font-bold cursor-pointer shadow-sm"
-                >
-                  Salvar Disponibilidade
-                </button>
-              </div>
-            </form>
-          </div>
+        <div className="mt-4">
+          <Segmented
+            label="Parte"
+            value={view}
+            onChange={(v: 'disponibilidade' | 'quadros') => setView(v)}
+            items={[
+              { id: 'disponibilidade', label: 'Quadro de disponibilidade' },
+              { id: 'quadros', label: 'Quadros de substituição' },
+            ]}
+          />
         </div>
+      </Card>
+
+      {baseError && <Alert tone="danger">{baseError}</Alert>}
+
+      {orgId && view === 'disponibilidade' && (
+        <AvailabilityBoard
+          orgId={orgId}
+          year={year}
+          shiftKey={shiftKey}
+          schoolName={schoolName}
+          teachers={teachers}
+          busyAt={busyAt}
+          onToast={setToast}
+        />
+      )}
+      {orgId && view === 'quadros' && (
+        <BoardsView
+          orgId={orgId}
+          year={year}
+          shiftKey={shiftKey}
+          schoolName={schoolName}
+          teachers={teachers}
+          classes={classes}
+          lessons={lessons}
+          busyAt={busyAt}
+          onToast={setToast}
+        />
       )}
 
-      {/* ========================================================= */}
-      {/* MODAL: CRIAR NOVA TABELA DE SUBSTITUIÇÃO (AUTO-PREENCHIMENTO) */}
-      {/* ========================================================= */}
-      {showNewBoardModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-slate-200 p-6 rounded-3xl max-w-2xl w-full space-y-4 shadow-2xl animate-scale-up text-left max-h-[92vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <div>
-                <h4 className="font-serif font-bold text-base text-slate-900 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-500" />
-                  <span>Criar Nova Tabela de Substituição</span>
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  Ao digitar o professor ausente, suas aulas daquele dia serão puxadas automaticamente da grade escolar.
-                </p>
-              </div>
-              <button onClick={() => setShowNewBoardModal(false)} className="text-slate-400 hover:text-slate-700">
-                <XCircle className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 flex items-center justify-between">
-                    <span>Professor Ausente *</span>
-                    <span className="text-[10px] text-blue-800 font-semibold">Puxa grade automática</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Ex: Carlos Eduardo ou selecione"
-                    value={boardAbsentTeacher}
-                    onChange={(e) => handleAbsentTeacherChange(e.target.value)}
-                    list="absent-teachers-list"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:border-blue-600"
-                  />
-                  <datalist id="absent-teachers-list">
-                    {KNOWN_TEACHERS.map(t => (
-                      <option key={t.name} value={t.name}>{t.subject}</option>
-                    ))}
-                  </datalist>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Disciplina Principal</label>
-                  <input
-                    type="text"
-                    value={boardSubject}
-                    onChange={(e) => setBoardSubject(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">
-                    Data da Ausência ({boardDayOfWeek})
-                  </label>
-                  <input
-                    type="date"
-                    value={boardDate}
-                    onChange={(e) => handleDateChange(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Turno</label>
-                  <select
-                    value={boardShift}
-                    onChange={(e) => handleShiftChange(e.target.value as any)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold"
-                  >
-                    <option value="Matutino">Matutino (07:30 - 11:30)</option>
-                    <option value="Vespertino">Vespertino (13:00 - 17:30)</option>
-                    <option value="Noturno">Noturno (18:30 - 22:30)</option>
-                  </select>
-                </div>
-              </div>
-
-              {autoLoadedInfo && (
-                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 text-xs flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
-                  <span>{autoLoadedInfo}</span>
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Observação Interna</label>
-                <input
-                  type="text"
-                  placeholder="Ex: Motivo de saúde, licença ou consulta"
-                  value={boardObservation}
-                  onChange={(e) => setBoardObservation(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900"
-                />
-              </div>
-
-              {/* Class and Substitute Allocation Grid */}
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between">
-                  <label className="font-bold text-slate-900">
-                    Alocação de Aulas & Substitutos ({boardItems.length} aulas)
-                  </label>
-                  <span className="text-[10px] text-slate-500">
-                    Substitutos filtrados pela disponibilidade de {boardDayOfWeek}
-                  </span>
-                </div>
-
-                <div className="space-y-3">
-                  {boardItems.map((item, idx) => {
-                    const availableInSlot = (availabilityMatrix[boardDayOfWeek] && availabilityMatrix[boardDayOfWeek][item.periodNumber]) || [];
-
-                    return (
-                      <div key={idx} className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                          <div>
-                            <span className="text-[10px] text-slate-500 font-mono block">Turma</span>
-                            <input
-                              type="text"
-                              value={item.className}
-                              onChange={(e) => {
-                                const updated = [...boardItems];
-                                updated[idx].className = e.target.value;
-                                setBoardItems(updated);
-                              }}
-                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900"
-                            />
-                          </div>
-
-                          <div>
-                            <span className="text-[10px] text-slate-500 font-mono block">Horário</span>
-                            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-800">
-                              {item.timeSlot} ({item.periodNumber}º)
-                            </div>
-                          </div>
-
-                          <div>
-                            <span className="text-[10px] text-slate-500 font-mono block">Professor Substituto</span>
-                            <select
-                              value={item.substituteTeacherName}
-                              onChange={(e) => {
-                                const updated = [...boardItems];
-                                updated[idx].substituteTeacherName = e.target.value;
-                                setBoardItems(updated);
-                              }}
-                              className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-bold text-emerald-800 focus:outline-none focus:border-blue-600"
-                            >
-                              <option value="Selecione o substituto">Selecione o substituto</option>
-                              <option value="Sem substituto">Sem substituto (aula vaga)</option>
-                              
-                              {/* Group: Available in this specific slot from Availability Matrix */}
-                              <optgroup label={`⭐ DISPONÍVEIS NESTE HORÁRIO (${boardDayOfWeek} - ${item.periodNumber}º)`}>
-                                {availableInSlot.map(av => (
-                                  <option key={av.id} value={av.teacherName}>
-                                    ⭐ {av.teacherName} — {av.discipline} ({av.origin})
-                                  </option>
-                                ))}
-                              </optgroup>
-
-                              {/* Group: Other school teachers */}
-                              <optgroup label="Demais Docentes da Escola">
-                                {KNOWN_TEACHERS.map(t => (
-                                  <option key={t.name} value={t.name}>
-                                    {t.name} ({t.subject})
-                                  </option>
-                                ))}
-                              </optgroup>
-                            </select>
-                          </div>
-                        </div>
-
-                        {/* Quick pick pills for available teachers in this slot */}
-                        {availableInSlot.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-200/60">
-                            <span className="text-[10px] font-semibold text-slate-500">Disponíveis na tabela:</span>
-                            {availableInSlot.map(av => (
-                              <button
-                                key={av.id}
-                                type="button"
-                                onClick={() => {
-                                  const updated = [...boardItems];
-                                  updated[idx].substituteTeacherName = av.teacherName;
-                                  setBoardItems(updated);
-                                }}
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
-                                  item.substituteTeacherName === av.teacherName
-                                    ? 'bg-emerald-600 text-white border-emerald-700'
-                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <span>+ {av.teacherName} ({av.origin})</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => handleSaveBoard('rascunho')}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
-                >
-                  Salvar Rascunho
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveBoard('confirmada')}
-                  className="px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white rounded-xl font-bold cursor-pointer shadow-sm"
-                >
-                  Confirmar Substituições
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL: DISPARO DE AVISO VIA WHATSAPP                      */}
-      {/* ========================================================= */}
-      {showWhatsAppModal && whatsAppBoard && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white border border-slate-200 p-6 rounded-3xl max-w-lg w-full space-y-4 shadow-2xl animate-scale-up text-left max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">
-                  <MessageSquare className="w-5 h-5 fill-current" />
-                </span>
-                <div>
-                  <h4 className="font-serif font-bold text-base text-slate-900">
-                    Enviar Comunicado via WhatsApp
-                  </h4>
-                  <p className="text-[11px] text-slate-500">
-                    Quadro de {whatsAppBoard.absenceDate} ({whatsAppBoard.shift})
-                  </p>
-                </div>
-              </div>
-              <button onClick={() => setShowWhatsAppModal(false)} className="text-slate-400 hover:text-slate-700">
-                <XCircle className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Docente Destinatário</label>
-                <select
-                  value={whatsAppRecipient}
-                  onChange={(e) => handleRecipientChange(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-bold"
-                >
-                  {/* Allocated substitutes */}
-                  <optgroup label="Professores Substitutos Alocados">
-                    {Array.from(new Set(
-                      whatsAppBoard.items
-                        .map(i => i.substituteTeacherName)
-                        .filter(n => n && n !== 'Selecione o substituto' && n !== 'Sem substituto')
-                    )).map(name => (
-                      <option key={name} value={name}>{name} (Substituto)</option>
-                    ))}
-                  </optgroup>
-                  {/* Absent teacher */}
-                  <optgroup label="Professor Ausente">
-                    <option value={whatsAppBoard.absentTeacherName}>{whatsAppBoard.absentTeacherName} (Ausente)</option>
-                  </optgroup>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Número de WhatsApp (com DDD)</label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={whatsAppPhone}
-                    onChange={(e) => setWhatsAppPhone(e.target.value)}
-                    placeholder="Ex: 5511988881234"
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-mono font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-slate-700">Mensagem Formatada Oficial</label>
-                <textarea
-                  rows={9}
-                  value={whatsAppMessage}
-                  onChange={(e) => setWhatsAppMessage(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-900 font-mono text-[11px] leading-relaxed resize-none"
-                />
-              </div>
-
-              <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={handleCopyWhatsAppText}
-                  className="w-full sm:w-auto px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-                >
-                  {copiedSuccess ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedSuccess ? 'Copiado!' : 'Copiar Texto'}</span>
-                </button>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShowWhatsAppModal(false)}
-                    className="w-full sm:w-auto px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
-                  >
-                    Fechar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSendViaWhatsAppWeb}
-                    className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm transition-all"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 fill-current" />
-                    <span>Abrir no WhatsApp</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+      {toast && (
+        <div className="fixed inset-x-0 bottom-6 z-[80] flex justify-center px-4">
+          <div className="w-full max-w-lg shadow-[0_20px_50px_-20px_rgba(16,24,40,0.45)]">
+            <Alert tone={toast.tone} action={<Button size="sm" variant="ghost" onClick={() => setToast(null)}>Fechar</Button>}>
+              {toast.text}
+            </Alert>
           </div>
         </div>
       )}
     </div>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* 1. Quadro de disponibilidade                                        */
+/* ------------------------------------------------------------------ */
+
+function AvailabilityBoard({
+  orgId,
+  year,
+  shiftKey,
+  schoolName,
+  teachers,
+  busyAt,
+  onToast,
+}: {
+  orgId: string;
+  year: number;
+  shiftKey: string;
+  schoolName: string;
+  teachers: Teacher[];
+  busyAt: (name: string, day: number, start: string, end: string) => string | null;
+  onToast: (t: { text: string; tone: 'success' | 'danger' | 'info' }) => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<AvailabilityData>({ periods: [], cells: {} });
+  const [shiftPeriods, setShiftPeriods] = useState<AvailabilityPeriod[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedInfo, setSavedInfo] = useState<string | null>(null);
+  const [editTimes, setEditTimes] = useState(false);
+  const [addCell, setAddCell] = useState<{ day: number; period: number } | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    setDirty(false);
+    setEditTimes(false);
+    const [slots, res] = await Promise.all([
+      classScheduleService.getShiftTimeSlots(orgId, shiftKey, year).catch(() => []),
+      teacherSubstitutionsService.getAvailability(orgId, year, shiftKey),
+    ]);
+    const fromShift = (slots as any[])
+      .filter((s) => s.slot_type === 'aula')
+      .sort((a, b) => a.start_time.localeCompare(b.start_time))
+      .map((s, i) => ({ period: Number(s.period_number) || i + 1, start: s.start_time, end: s.end_time }));
+    setShiftPeriods(fromShift);
+    if (!res.ok) {
+      setError(res.error);
+      setData({ periods: fromShift, cells: {} });
+    } else {
+      const saved = res.data.data;
+      setData({
+        periods: saved?.periods?.length ? saved.periods : fromShift.length ? fromShift : [1, 2, 3, 4, 5].map((p) => ({ period: p, start: '', end: '' })),
+        cells: saved?.cells || {},
+        validity: saved?.validity || '',
+      });
+      setSavedInfo(res.data.updated_at ? `Salvo em ${new Date(res.data.updated_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${res.data.updated_by_name ? ` por ${res.data.updated_by_name}` : ''}` : null);
+    }
+    setLoading(false);
+  }, [orgId, year, shiftKey]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const change = (fn: (d: AvailabilityData) => AvailabilityData) => {
+    setData((d) => fn(d));
+    setDirty(true);
+  };
+
+  const save = async () => {
+    const bad = data.periods.find((p) => (p.start && p.end && p.start >= p.end) || (!p.start && p.end) || (p.start && !p.end));
+    if (bad) {
+      onToast({ text: `Confira o horário da ${bad.period}ª aula: o início precisa ser antes do fim.`, tone: 'danger' });
+      return;
+    }
+    setSaving(true);
+    const res = await teacherSubstitutionsService.saveAvailability(orgId, year, shiftKey, data);
+    setSaving(false);
+    if (!res.ok) {
+      onToast({ text: res.error, tone: 'danger' });
+      return;
+    }
+    setDirty(false);
+    setEditTimes(false);
+    setSavedInfo(`Salvo em ${new Date(res.data.updated_at || Date.now()).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`);
+    onToast({ text: 'Quadro de disponibilidade salvo.', tone: 'success' });
+  };
+
+  const removeEntry = (key: string, staffId: string) =>
+    change((d) => ({ ...d, cells: { ...d.cells, [key]: (d.cells[key] || []).filter((e) => e.staff_id !== staffId) } }));
+
+  const print = () => {
+    const head = `<div class="head"><h1>${esc(schoolName || 'Escola')}</h1><h2>Lista de projeto / substituição e aulas residuais</h2>
+      <p>Turno: ${esc(shiftLabel(shiftKey))} · Ano letivo ${year}${data.validity ? ` · Vigência: ${esc(data.validity)}` : ''}</p></div>`;
+    const rows = data.periods
+      .map(
+        (p) => `<tr><th>${p.period}º horário${p.start ? `<br><span class="muted">${esc(p.start)}–${esc(p.end)}</span>` : ''}</th>${DAYS.map((d) => {
+          const list = data.cells[`${d.n}-${p.period}`] || [];
+          return `<td>${list.length ? `<ul>${list.map((e) => `<li><strong>${esc(e.name)}</strong>${e.subject ? ` · ${esc(e.subject)}` : ''}<br><span class="muted">${esc(e.origin)}${e.notes ? ` · ${esc(e.notes)}` : ''}</span></li>`).join('')}</ul>` : '<span class="na">—</span>'}</td>`;
+        }).join('')}</tr>`,
+      )
+      .join('');
+    openPrint('Quadro de disponibilidade', `${head}<table><thead><tr><th style="width:110px">Horário</th>${DAYS.map((d) => `<th>${d.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`, true);
+  };
+
+  const addEntry = (e: AvailabilityEntry) => {
+    if (!addCell) return;
+    const key = `${addCell.day}-${addCell.period}`;
+    change((d) => ({ ...d, cells: { ...d.cells, [key]: [...(d.cells[key] || []), e] } }));
+    setAddCell(null);
+  };
+
+  if (loading) return <Skeleton className="h-72" />;
+
+  return (
+    <Card padded={false} className="overflow-hidden">
+      <div className="flex flex-col gap-3 border-b border-[var(--border)] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <h3 className="text-[17px] font-semibold text-[var(--text-heading)]">
+            Lista de projeto / substituição · {shiftLabel(shiftKey)} · {year}
+          </h3>
+          <p className="text-[13px] text-[var(--text-muted)]">{dirty ? 'Alterações ainda não salvas' : savedInfo || 'Ainda não salvo neste ano e turno'}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" icon={editTimes ? Check : Pencil} onClick={() => setEditTimes((v) => !v)}>
+            {editTimes ? 'Concluir horários' : 'Editar horários'}
+          </Button>
+          <Button variant="secondary" icon={Printer} onClick={print}>
+            Imprimir quadro
+          </Button>
+          <Button icon={Save} loading={saving} disabled={!dirty} onClick={save}>
+            Salvar quadro
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-5 pb-0">
+          <Alert tone="danger">{error}</Alert>
+        </div>
+      )}
+      {shiftPeriods.length === 0 && (
+        <div className="p-5 pb-0">
+          <Alert tone="info">Os horários deste turno ainda não foram cadastrados em Horário de Aula. Use "Editar horários" para digitar o início e o fim de cada aula.</Alert>
+        </div>
+      )}
+
+      {editTimes && (
+        <div className="flex flex-wrap items-end gap-3 border-b border-[var(--border)] bg-[var(--bg-card-alt)] px-5 py-4 sm:px-6">
+          <Field label="Vigência (aparece na impressão)">
+            {(id) => <input id={id} value={data.validity || ''} placeholder="Ex.: 2º semestre" onChange={(e) => change((d) => ({ ...d, validity: e.target.value }))} className={cx(inputCls, 'sm:w-64')} />}
+          </Field>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={Plus}
+            onClick={() => change((d) => ({ ...d, periods: [...d.periods, { period: (d.periods.reduce((m, p) => Math.max(m, p.period), 0) || 0) + 1, start: '', end: '' }] }))}
+          >
+            Adicionar horário
+          </Button>
+          {shiftPeriods.length > 0 && (
+            <Button variant="ghost" size="sm" icon={RefreshCw} onClick={() => change((d) => ({ ...d, periods: shiftPeriods }))}>
+              Usar os horários do Horário de Aula
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className="overflow-x-auto p-4 sm:p-5">
+        <table className="w-full min-w-[900px] border-collapse text-[13px]">
+          <thead>
+            <tr>
+              <th className="w-36 border border-[var(--border)] bg-[var(--bg-card-alt)] p-2 text-left text-[12px] font-semibold text-[var(--text-muted)]">Horário</th>
+              {DAYS.map((d) => (
+                <th key={d.n} className="border border-[var(--border)] bg-[var(--bg-card-alt)] p-2 text-[12px] font-semibold text-[var(--text-heading)]">
+                  {d.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.periods.map((p, idx) => (
+              <tr key={p.period}>
+                <td className="border border-[var(--border)] p-2 align-top">
+                  <span className="block font-semibold text-[var(--text-heading)]">{p.period}º horário</span>
+                  {editTimes ? (
+                    <div className="mt-1 space-y-1">
+                      <input
+                        type="time"
+                        aria-label={`Início do ${p.period}º horário`}
+                        value={p.start}
+                        onChange={(e) => change((d) => ({ ...d, periods: d.periods.map((x, i) => (i === idx ? { ...x, start: e.target.value } : x)) }))}
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1 text-[13px]"
+                      />
+                      <input
+                        type="time"
+                        aria-label={`Fim do ${p.period}º horário`}
+                        value={p.end}
+                        onChange={(e) => change((d) => ({ ...d, periods: d.periods.map((x, i) => (i === idx ? { ...x, end: e.target.value } : x)) }))}
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1 text-[13px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => change((d) => ({ ...d, periods: d.periods.filter((_, i) => i !== idx) }))}
+                        className="text-[12px] font-semibold text-[#B42318]"
+                      >
+                        Remover horário
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[12px] text-[var(--text-muted)]">{p.start ? `${p.start}–${p.end}` : 'Sem horário'}</span>
+                  )}
+                </td>
+                {DAYS.map((d) => {
+                  const key = `${d.n}-${p.period}`;
+                  const list = data.cells[key] || [];
+                  return (
+                    <td key={d.n} className="border border-[var(--border)] p-1.5 align-top">
+                      <div className="space-y-1">
+                        {list.map((e) => (
+                          <div key={e.staff_id} className="group flex items-start justify-between gap-1 rounded-lg bg-[var(--accent-soft)] px-2 py-1.5">
+                            <span className="min-w-0">
+                              <span className="block truncate text-[12px] font-semibold text-[var(--text-heading)]">{e.name}</span>
+                              <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                                {[e.subject, e.origin].filter(Boolean).join(' · ')}
+                              </span>
+                              {e.notes && <span className="block text-[11px] text-[var(--text-muted)]">{e.notes}</span>}
+                            </span>
+                            <button type="button" aria-label={`Tirar ${e.name}`} onClick={() => removeEntry(key, e.staff_id)} className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:text-[#B42318]">
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setAddCell({ day: d.n, period: p.period })}
+                          className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--border)] py-1.5 text-[12px] font-semibold text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Professor
+                        </button>
+                      </div>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {addCell && (
+        <AddAvailabilityModal
+          cell={addCell}
+          period={data.periods.find((p) => p.period === addCell.period)!}
+          teachers={teachers}
+          already={(data.cells[`${addCell.day}-${addCell.period}`] || []).map((e) => e.staff_id)}
+          busyAt={busyAt}
+          onClose={() => setAddCell(null)}
+          onAdd={addEntry}
+        />
+      )}
+    </Card>
+  );
+}
+
+function AddAvailabilityModal({
+  cell,
+  period,
+  teachers,
+  already,
+  busyAt,
+  onClose,
+  onAdd,
+}: {
+  cell: { day: number; period: number };
+  period: AvailabilityPeriod;
+  teachers: Teacher[];
+  already: string[];
+  busyAt: (name: string, day: number, start: string, end: string) => string | null;
+  onClose: () => void;
+  onAdd: (e: AvailabilityEntry) => void;
+}) {
+  const [staffId, setStaffId] = useState('');
+  const [origin, setOrigin] = useState(ORIGINS[0]);
+  const [notes, setNotes] = useState('');
+  const t = teachers.find((x) => x.id === staffId);
+  const busy = t && period ? busyAt(t.name, cell.day, period.start, period.end) : null;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="md"
+      title="Adicionar professor"
+      subtitle={`${DAYS.find((d) => d.n === cell.day)?.label} · ${cell.period}º horário${period?.start ? ` (${period.start}–${period.end})` : ''}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button icon={Plus} disabled={!t || !!busy} onClick={() => t && onAdd({ staff_id: t.id, name: t.name, subject: t.subject, origin, notes: notes.trim() || null })}>
+            Adicionar
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {teachers.length === 0 && <Alert tone="info">Nenhum professor cadastrado. Cadastre em Funcionários com o cargo de docente.</Alert>}
+        <Field label="Professor" required>
+          {(id) => (
+            <select id={id} value={staffId} onChange={(e) => setStaffId(e.target.value)} className={inputCls}>
+              <option value="">Escolha o professor</option>
+              {teachers.map((x) => {
+                const b = period ? busyAt(x.name, cell.day, period.start, period.end) : null;
+                const dup = already.includes(x.id);
+                return (
+                  <option key={x.id} value={x.id} disabled={dup || !!b}>
+                    {x.name}
+                    {x.subject ? ` · ${x.subject}` : ''}
+                    {dup ? ' — já está neste horário' : b ? ` — dá aula em ${b}` : ''}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+        </Field>
+        {busy && <Alert tone="warning">{t?.name} já dá aula em {busy} neste horário (Horário de Aula).</Alert>}
+        <Field label="Origem">
+          {(id) => (
+            <select id={id} value={origin} onChange={(e) => setOrigin(e.target.value)} className={inputCls}>
+              {ORIGINS.map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Observação">
+          {(id) => <input id={id} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Opcional" className={inputCls} />}
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Quadros de substituição                                          */
+/* ------------------------------------------------------------------ */
+
+function BoardsView({
+  orgId,
+  year,
+  shiftKey,
+  schoolName,
+  teachers,
+  classes,
+  lessons,
+  busyAt,
+  onToast,
+}: {
+  orgId: string;
+  year: number;
+  shiftKey: string;
+  schoolName: string;
+  teachers: Teacher[];
+  classes: SchoolClass[];
+  lessons: Lesson[];
+  busyAt: (name: string, day: number, start: string, end: string, ignoreClassId?: string | null) => string | null;
+  onToast: (t: { text: string; tone: 'success' | 'danger' | 'info' }) => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [boards, setBoards] = useState<SubstitutionBoardRow[]>([]);
+  const [filter, setFilter] = useState<'todos' | 'rascunho' | 'confirmada' | 'cancelada'>('todos');
+  const [search, setSearch] = useState('');
+  const [editing, setEditing] = useState<SubstitutionBoardRow | 'new' | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<SubstitutionBoardRow | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const r = await teacherSubstitutionsService.getBoards(orgId, year);
+    if (!r.ok) setError(r.error);
+    else {
+      setError(null);
+      setBoards(r.data);
+    }
+    setLoading(false);
+  }, [orgId, year]);
+
+  useEffect(() => {
+    load();
+    const ch = supabase
+      .channel(`substitution-boards-${orgId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'substitution_boards', filter: `organization_id=eq.${orgId}` }, () => load())
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, [load, orgId]);
+
+  const shown = useMemo(() => {
+    const q = norm(search);
+    return boards
+      .filter((b) => filter === 'todos' || b.status === filter)
+      .filter((b) => !q || norm(b.absent_name).includes(q) || norm(b.subject).includes(q) || b.items.some((i) => norm(i.substitute_name).includes(q) || norm(i.class_name).includes(q)));
+  }, [boards, filter, search]);
+
+  const printBoard = (b: SubstitutionBoardRow) => {
+    const items = [...b.items].sort((x, y) => x.period - y.period);
+    const rows = items
+      .map(
+        (i) => `<tr><td>${i.applies ? esc(i.class_name || '—') : '<span class="na">Não se aplica</span>'}</td>
+        <td>${i.period}º horário${i.start ? ` (${esc(i.start)}–${esc(i.end)})` : ''}</td>
+        <td>${i.applies ? (i.substitute_name ? `<strong>${esc(i.substitute_name)}</strong>` : '<strong style="color:#B42318">Sem substituto</strong>') : '<span class="na">Não se aplica</span>'}</td></tr>`,
+      )
+      .join('');
+    openPrint(
+      'Quadro de substituição',
+      `<div class="head"><h1>${esc(schoolName || 'Escola')}</h1><h2>Quadro de substituição</h2></div>
+       <p><strong>Professor ausente:</strong> ${esc(b.absent_name)}${b.subject ? ` &nbsp;|&nbsp; <strong>Disciplina:</strong> ${esc(b.subject)}` : ''}</p>
+       <p><strong>Data:</strong> ${fmtDate(b.board_date)} &nbsp;—&nbsp; <strong>Turno:</strong> ${esc(shiftLabel(b.shift_key))}</p>
+       ${b.notes ? `<p><strong>Observação:</strong> ${esc(b.notes)}</p>` : ''}
+       <table style="margin-top:10px"><thead><tr><th>Turma</th><th>Horário</th><th>Professor substituto</th></tr></thead><tbody>${rows}</tbody></table>
+       <div class="sig"><div>Coordenação pedagógica</div><div>Direção</div></div>`,
+    );
+  };
+
+  const doAction = async (b: SubstitutionBoardRow, action: 'cancelada' | 'excluir') => {
+    setBusyAction(true);
+    const r = await teacherSubstitutionsService.boardAction(b.id, action);
+    setBusyAction(false);
+    setConfirmDelete(null);
+    if (!r.ok) onToast({ text: r.error, tone: 'danger' });
+    else {
+      onToast({ text: action === 'excluir' ? 'Quadro excluído.' : 'Quadro cancelado.', tone: 'success' });
+      load();
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented
+              label="Situação"
+              value={filter}
+              onChange={(v: typeof filter) => setFilter(v)}
+              items={[
+                { id: 'todos', label: 'Todos', count: boards.length },
+                { id: 'rascunho', label: 'Rascunhos', count: boards.filter((b) => b.status === 'rascunho').length },
+                { id: 'confirmada', label: 'Confirmados', count: boards.filter((b) => b.status === 'confirmada').length },
+                { id: 'cancelada', label: 'Cancelados', count: boards.filter((b) => b.status === 'cancelada').length },
+              ]}
+            />
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Professor ou turma" aria-label="Buscar quadro" className={cx(inputCls, 'h-10 !w-60 pl-9')} />
+            </div>
+          </div>
+          <Button icon={Plus} onClick={() => setEditing('new')}>
+            Criar quadro de substituição
+          </Button>
+        </div>
+      </Card>
+
+      {error && <Alert tone="danger">{error}</Alert>}
+
+      {loading ? (
+        <Skeleton className="h-48" />
+      ) : shown.length === 0 ? (
+        <EmptyState
+          icon={UserX}
+          title={boards.length === 0 ? `Nenhum quadro em ${year}` : 'Nenhum quadro neste filtro'}
+          text="Crie um quadro quando um professor faltar. As aulas dele no dia aparecem sozinhas pela grade do Horário de Aula."
+          action={
+            <Button icon={Plus} onClick={() => setEditing('new')}>
+              Criar quadro
+            </Button>
+          }
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {shown.map((b) => {
+            const applies = b.items.filter((i) => i.applies);
+            const missing = applies.filter((i) => !i.substitute_name).length;
+            const st = STATUS[b.status] || STATUS.rascunho;
+            return (
+              <Card key={b.id}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-[16px] font-semibold text-[var(--text-heading)]">{b.absent_name}</p>
+                    <p className="text-[13px] text-[var(--text-muted)]">
+                      {[b.subject, `${fmtDate(b.board_date)} · ${DAYS.find((d) => d.n === weekdayOf(b.board_date))?.label || ''}`, shiftLabel(b.shift_key)].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                  <Badge tone={st.tone}>{st.label}</Badge>
+                </div>
+                <ul className="mt-3 space-y-1 text-[13px]">
+                  {applies.length === 0 ? (
+                    <li className="text-[var(--text-muted)]">Nenhuma aula para cobrir.</li>
+                  ) : (
+                    applies
+                      .sort((x, y) => x.period - y.period)
+                      .map((i) => (
+                        <li key={`${i.period}-${i.class_id}`} className="flex justify-between gap-2">
+                          <span className="text-[var(--text-body)]">
+                            {i.period}º · {i.class_name}
+                            {i.start ? ` (${i.start})` : ''}
+                          </span>
+                          <span className={cx('truncate font-semibold', i.substitute_name ? 'text-[var(--text-heading)]' : 'text-[#B42318]')}>{i.substitute_name || 'Sem substituto'}</span>
+                        </li>
+                      ))
+                  )}
+                </ul>
+                <p className="mt-3 text-[12px] text-[var(--text-muted)]">
+                  {b.status === 'confirmada' && b.confirmed_at
+                    ? `Confirmado em ${new Date(b.confirmed_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${b.confirmed_by_name ? ` por ${b.confirmed_by_name}` : ''} · ${b.notified_count || 0} professor(es) avisados no portal`
+                    : missing > 0
+                      ? `${missing} aula(s) sem substituto`
+                      : b.created_by_name
+                        ? `Criado por ${b.created_by_name}`
+                        : ''}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--border)] pt-3">
+                  {b.status !== 'cancelada' && (
+                    <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setEditing(b)}>
+                      {b.status === 'rascunho' ? 'Continuar' : 'Editar'}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="secondary" icon={Printer} onClick={() => printBoard(b)}>
+                    Imprimir
+                  </Button>
+                  {b.status !== 'cancelada' && (
+                    <Button size="sm" variant="ghost" icon={X} disabled={busyAction} onClick={() => doAction(b, 'cancelada')}>
+                      Cancelar
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" icon={Trash2} onClick={() => setConfirmDelete(b)}>
+                    Excluir
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {editing && (
+        <BoardEditor
+          orgId={orgId}
+          initial={editing === 'new' ? null : editing}
+          defaultShift={shiftKey}
+          year={year}
+          teachers={teachers}
+          classes={classes}
+          lessons={lessons}
+          boards={boards}
+          busyAt={busyAt}
+          onClose={() => setEditing(null)}
+          onSaved={(b, notified) => {
+            setEditing(null);
+            onToast({
+              text: b.status === 'confirmada' ? `Quadro confirmado. ${notified} professor(es) receberam o aviso no Portal Docente.` : 'Rascunho salvo.',
+              tone: 'success',
+            });
+            load();
+          }}
+        />
+      )}
+
+      <ConfirmModal
+        open={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={() => confirmDelete && doAction(confirmDelete, 'excluir')}
+        loading={busyAction}
+        title="Excluir o quadro?"
+        confirmLabel="Excluir"
+        icon={Trash2}
+      >
+        O quadro de {confirmDelete?.absent_name} ({confirmDelete ? fmtDate(confirmDelete.board_date) : ''}) será apagado. Os avisos já enviados aos professores continuam nos comunicados.
+      </ConfirmModal>
+    </div>
+  );
+}
+
+function BoardEditor({
+  orgId,
+  initial,
+  defaultShift,
+  year,
+  teachers,
+  classes,
+  lessons,
+  boards,
+  busyAt,
+  onClose,
+  onSaved,
+}: {
+  orgId: string;
+  initial: SubstitutionBoardRow | null;
+  defaultShift: string;
+  year: number;
+  teachers: Teacher[];
+  classes: SchoolClass[];
+  lessons: Lesson[];
+  boards: SubstitutionBoardRow[];
+  busyAt: (name: string, day: number, start: string, end: string, ignoreClassId?: string | null) => string | null;
+  onClose: () => void;
+  onSaved: (b: SubstitutionBoardRow, notified: number) => void;
+}) {
+  const defaultDate = (() => {
+    const t = todayISO();
+    return Number(t.slice(0, 4)) === year ? t : `${year}-02-01`;
+  })();
+  const [absentId, setAbsentId] = useState(initial?.absent_staff_id || '');
+  const [absentName, setAbsentName] = useState(initial?.absent_name || '');
+  const [subject, setSubject] = useState(initial?.subject || '');
+  const [date, setDate] = useState(initial?.board_date || defaultDate);
+  const [shift, setShift] = useState(initial?.shift_key || defaultShift);
+  const [notes, setNotes] = useState(initial?.notes || '');
+  const [items, setItems] = useState<BoardItem[]>(initial?.items || []);
+  const [slots, setSlots] = useState<AvailabilityPeriod[]>([]);
+  const [avail, setAvail] = useState<AvailabilityData | null>(null);
+  const [saving, setSaving] = useState<'rascunho' | 'confirmada' | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [touchedItems, setTouchedItems] = useState(!!initial);
+
+  const day = weekdayOf(date);
+  const weekend = day === 0 || day === 6;
+
+  // horários e disponibilidade do turno escolhido
+  useEffect(() => {
+    let alive = true;
+    const y = Number(date.slice(0, 4)) || year;
+    Promise.all([classScheduleService.getShiftTimeSlots(orgId, shift, y).catch(() => []), teacherSubstitutionsService.getAvailability(orgId, y, shift)]).then(([s, a]) => {
+      if (!alive) return;
+      const saved = a.ok ? a.data.data : null;
+      const fromShift = (s as any[])
+        .filter((x) => x.slot_type === 'aula')
+        .sort((p, q) => p.start_time.localeCompare(q.start_time))
+        .map((x, i) => ({ period: Number(x.period_number) || i + 1, start: x.start_time, end: x.end_time }));
+      setSlots(saved?.periods?.length ? saved.periods : fromShift);
+      setAvail(saved);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [orgId, shift, date, year]);
+
+  /** Aulas do ausente no dia (grade do Horário de Aula) → linhas do quadro */
+  const buildItems = useCallback(() => {
+    const name = norm(absentName);
+    const mine = lessons.filter((l) => l.day === day && norm(l.teacher) === name && (classes.find((c) => c.id === l.class_id)?.shiftKey || shift) === shift);
+    const periods = slots.length ? slots : [...new Set(mine.map((l) => l.period))].sort((a, b) => a - b).map((p) => ({ period: p, start: mine.find((l) => l.period === p)?.start || '', end: mine.find((l) => l.period === p)?.end || '' }));
+    const out: BoardItem[] = [];
+    periods.forEach((p) => {
+      const found = mine.filter((l) => l.period === p.period || overlaps(p.start, p.end, l.start, l.end));
+      if (found.length === 0) out.push({ period: p.period, start: p.start, end: p.end, class_id: null, class_name: '', substitute_staff_id: null, substitute_name: '', applies: false });
+      found.forEach((l) =>
+        out.push({ period: p.period, start: p.start || l.start, end: p.end || l.end, class_id: l.class_id, class_name: classes.find((c) => c.id === l.class_id)?.name || 'Turma', substitute_staff_id: null, substitute_name: '', applies: true }),
+      );
+    });
+    return out;
+  }, [absentName, lessons, day, classes, shift, slots]);
+
+  useEffect(() => {
+    if (touchedItems || !absentName || weekend) return;
+    setItems(buildItems());
+  }, [buildItems, absentName, weekend, touchedItems]);
+
+  const lessonsFound = items.filter((i) => i.applies).length;
+
+  const setItem = (idx: number, patch: Partial<BoardItem>) => {
+    setTouchedItems(true);
+    setItems((list) => list.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+  };
+
+  /** Substituto já escalado em outro quadro confirmado no mesmo dia e horário */
+  const usedElsewhere = (staffId: string, it: BoardItem) =>
+    boards.some(
+      (b) =>
+        b.id !== initial?.id &&
+        b.status === 'confirmada' &&
+        b.board_date === date &&
+        b.items.some((x) => x.applies && x.substitute_staff_id === staffId && overlaps(x.start, x.end, it.start, it.end)),
+    );
+
+  const optionInfo = (t: Teacher, it: BoardItem, idx: number) => {
+    if (t.id === absentId || norm(t.name) === norm(absentName)) return { disabled: true, note: ' — é o professor ausente' };
+    const b = it.start && it.end ? busyAt(t.name, day, it.start, it.end) : null;
+    if (b) return { disabled: true, note: ` — dá aula em ${b}` };
+    if (items.some((x, i) => i !== idx && x.applies && x.substitute_staff_id === t.id && overlaps(x.start, x.end, it.start, it.end))) return { disabled: true, note: ' — já cobre outra turma neste horário' };
+    if (usedElsewhere(t.id, it)) return { disabled: true, note: ' — já escalado em outro quadro' };
+    const inAvail = avail?.cells?.[`${day}-${it.period}`]?.find((e) => e.staff_id === t.id);
+    return { disabled: false, note: inAvail ? ` — disponível (${inAvail.origin.toLowerCase()})` : '' };
+  };
+
+  const save = async (status: 'rascunho' | 'confirmada') => {
+    setErr(null);
+    if (!absentName.trim()) return setErr('Escolha o professor ausente.');
+    if (!date) return setErr('Escolha a data.');
+    if (weekend) return setErr('A data escolhida cai no fim de semana.');
+    const bad = items.find((i) => i.applies && (!i.class_name.trim() || (i.start && i.end && i.start >= i.end)));
+    if (bad) return setErr(`Confira a linha do ${bad.period}º horário: falta a turma ou o horário está errado.`);
+    setSaving(status);
+    const r = await teacherSubstitutionsService.saveBoard({
+      id: initial?.id,
+      organization_id: orgId,
+      absent_staff_id: absentId || null,
+      absent_name: absentName.trim(),
+      subject: subject.trim() || null,
+      board_date: date,
+      shift_key: shift,
+      notes: notes.trim() || null,
+      items,
+      status,
+      notify: true,
+    });
+    setSaving(null);
+    if (!r.ok) return setErr(r.error);
+    onSaved(r.data.board, r.data.notified);
+  };
+
+  const copyText = () => {
+    const lines = items
+      .filter((i) => i.applies)
+      .sort((a, b) => a.period - b.period)
+      .map((i) => `${i.period}º horário${i.start ? ` (${i.start}–${i.end})` : ''} · ${i.class_name} · ${i.substitute_name || 'sem substituto'}`);
+    const txt = `Quadro de substituição\nProfessor ausente: ${absentName}${subject ? ` (${subject})` : ''}\nData: ${fmtDate(date)} · ${shiftLabel(shift)}\n\n${lines.join('\n')}${notes ? `\n\nObs.: ${notes}` : ''}`;
+    navigator.clipboard?.writeText(txt).catch(() => undefined);
+  };
+
+  const classesOfShift = classes.filter((c) => !c.shiftKey || c.shiftKey === shift);
+
+  return (
+    <Modal
+      open
+      onClose={() => !saving && onClose()}
+      size="lg"
+      title={initial ? 'Quadro de substituição' : 'Novo quadro de substituição'}
+      subtitle="As aulas do professor no dia vêm da grade do Horário de Aula"
+      footer={
+        <>
+          <Button variant="ghost" icon={Copy} onClick={copyText} disabled={lessonsFound === 0}>
+            Copiar texto
+          </Button>
+          <Button variant="secondary" disabled={!!saving} loading={saving === 'rascunho'} onClick={() => save('rascunho')}>
+            Salvar rascunho
+          </Button>
+          <Button icon={Send} disabled={!!saving} loading={saving === 'confirmada'} onClick={() => save('confirmada')}>
+            Confirmar e avisar
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {err && <Alert tone="danger">{err}</Alert>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Professor ausente" required>
+            {(id) => (
+              <select
+                id={id}
+                value={absentId}
+                onChange={(e) => {
+                  const t = teachers.find((x) => x.id === e.target.value);
+                  setAbsentId(e.target.value);
+                  setAbsentName(t?.name || '');
+                  if (t?.subject && !subject) setSubject(t.subject);
+                  setTouchedItems(false);
+                }}
+                className={inputCls}
+              >
+                <option value="">{absentName && !absentId ? absentName : 'Escolha o professor'}</option>
+                {teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                    {t.subject ? ` · ${t.subject}` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Disciplina">
+            {(id) => <input id={id} value={subject} onChange={(e) => setSubject(e.target.value)} className={inputCls} />}
+          </Field>
+          <Field label="Data" required hint={weekend ? 'Esta data é sábado ou domingo.' : DAYS.find((d) => d.n === day)?.label}>
+            {(id) => (
+              <input
+                id={id}
+                type="date"
+                value={date}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  setTouchedItems(false);
+                }}
+                className={inputCls}
+              />
+            )}
+          </Field>
+          <Field label="Turno">
+            {(id) => (
+              <select
+                id={id}
+                value={shift}
+                onChange={(e) => {
+                  setShift(e.target.value);
+                  setTouchedItems(false);
+                }}
+                className={inputCls}
+              >
+                {SHIFTS.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+        </div>
+        <Field label="Observação interna">
+          {(id) => <input id={id} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ex.: atestado médico, curso, licença" className={inputCls} />}
+        </Field>
+
+        <div className="rounded-2xl border border-[var(--border)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+            <p className="text-[14px] font-semibold text-[var(--text-heading)]">
+              Turmas e substitutos{absentName ? ` · ${lessonsFound} aula(s) para cobrir` : ''}
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" icon={RefreshCw} disabled={!absentName || weekend} onClick={() => { setTouchedItems(false); setItems(buildItems()); }}>
+                Recarregar aulas
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={Plus}
+                onClick={() => {
+                  setTouchedItems(true);
+                  setItems((l) => [...l, { period: (l.reduce((m, x) => Math.max(m, x.period), 0) || 0) + 1, start: '', end: '', class_id: null, class_name: '', substitute_staff_id: null, substitute_name: '', applies: true }]);
+                }}
+              >
+                Linha
+              </Button>
+            </div>
+          </div>
+          {!absentName ? (
+            <p className="px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">Escolha o professor ausente para carregar as aulas dele no dia.</p>
+          ) : items.length === 0 ? (
+            <p className="px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
+              {weekend ? 'Escolha um dia de segunda a sexta.' : 'Nenhuma aula deste professor encontrada no Horário de Aula para este dia e turno. Use "Linha" para incluir à mão.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] border-collapse text-[13px]">
+                <thead>
+                  <tr className="text-left text-[12px] text-[var(--text-muted)]">
+                    <th className="px-3 py-2 font-semibold">Horário</th>
+                    <th className="px-3 py-2 font-semibold">Turma</th>
+                    <th className="px-3 py-2 font-semibold">Professor substituto</th>
+                    <th className="px-3 py-2" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it, idx) => (
+                    <tr key={idx} className={cx('border-t border-[var(--border)] align-top', !it.applies && 'opacity-60')}>
+                      <td className="px-3 py-2">
+                        <span className="block font-semibold text-[var(--text-heading)]">{it.period}º horário</span>
+                        <div className="mt-1 flex items-center gap-1">
+                          <input type="time" aria-label="Início" value={it.start} onChange={(e) => setItem(idx, { start: e.target.value })} className="w-[92px] rounded-lg border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-1 text-[12px]" />
+                          <span className="text-[var(--text-muted)]">–</span>
+                          <input type="time" aria-label="Fim" value={it.end} onChange={(e) => setItem(idx, { end: e.target.value })} className="w-[92px] rounded-lg border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-1 text-[12px]" />
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {it.applies ? (
+                          <select
+                            aria-label="Turma"
+                            value={it.class_id || ''}
+                            onChange={(e) => setItem(idx, { class_id: e.target.value || null, class_name: classes.find((c) => c.id === e.target.value)?.name || '' })}
+                            className={cx(inputCls, 'py-1.5')}
+                          >
+                            <option value="">{it.class_name && !it.class_id ? it.class_name : 'Escolha a turma'}</option>
+                            {classesOfShift.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="italic text-[var(--text-muted)]">Não se aplica</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {it.applies ? (
+                          <select
+                            aria-label="Substituto"
+                            value={it.substitute_staff_id || ''}
+                            onChange={(e) => {
+                              const t = teachers.find((x) => x.id === e.target.value);
+                              setItem(idx, { substitute_staff_id: t?.id || null, substitute_name: t?.name || '' });
+                            }}
+                            className={cx(inputCls, 'py-1.5', !it.substitute_staff_id && 'border-[#F5C2C0] bg-[#FFF8F7]')}
+                          >
+                            <option value="">Sem substituto</option>
+                            {teachers.map((t) => {
+                              const info = optionInfo(t, it, idx);
+                              return (
+                                <option key={t.id} value={t.id} disabled={info.disabled && t.id !== it.substitute_staff_id}>
+                                  {t.name}
+                                  {info.note}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        ) : (
+                          <span className="italic text-[var(--text-muted)]">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="flex justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setItem(idx, { applies: !it.applies })}
+                            className="rounded-lg px-2 py-1 text-[12px] font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-card-alt)]"
+                          >
+                            {it.applies ? 'Não se aplica' : 'Tem aula'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Remover linha"
+                            onClick={() => {
+                              setTouchedItems(true);
+                              setItems((l) => l.filter((_, i) => i !== idx));
+                            }}
+                            className="rounded-lg p-1 text-[var(--text-muted)] hover:text-[#B42318]"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        <p className="flex items-start gap-2 text-[12px] text-[var(--text-muted)]">
+          <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          Só aparecem liberados os professores que não dão aula naquele horário. "Confirmar e avisar" envia o quadro para cada substituto nos Comunicados do Portal Docente. A grade regular não muda.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+export default TeacherSubstitutionsTab;

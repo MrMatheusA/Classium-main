@@ -93,7 +93,7 @@ export const DEFAULT_CLASSES: { id: string; name: string; room?: string; shift?:
 
 export function RelatoriosTab({
   teacherId,
-  teacherName = 'Professor Docente',
+  teacherName = '',
   teacherSubject = '',
   selectedClass = '',
   onSelectClass,
@@ -155,7 +155,14 @@ export function RelatoriosTab({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const orgId = profile?.organization_id || '11111111-1111-1111-1111-111111111111';
+  const orgId = profile?.organization_id || '';
+  const [schoolName, setSchoolName] = useState('');
+  useEffect(() => {
+    supabase.rpc('classium_school_header').then(({ data }) => {
+      const o: any = data?.organization || {};
+      setSchoolName(o.trade_name || o.name || '');
+    });
+  }, []);
 
   // Sincronizar selectedClass vindo das props
   useEffect(() => {
@@ -209,7 +216,8 @@ export function RelatoriosTab({
   const loadReportsHistory = async () => {
     try {
       const { reports } = await pedagogicalReportsService.getReports({
-        organizationId: orgId
+        organizationId: orgId,
+        mine: true
       });
       if (reports && reports.length > 0) {
         setHistoryReports(reports);
@@ -431,9 +439,9 @@ export function RelatoriosTab({
     };
 
     const docTitle = titleMap[selectedPurpose] || 'Relatório Pedagógico Oficial';
-    const currentTeacherName = teacherName || profile?.name || 'Professor Docente';
-    const pedagogueName = 'Coordenação Pedagógica';
-    const directorName = 'Direção Geral';
+    const currentTeacherName = teacherName || (profile as any)?.full_name || profile?.name || '';
+    const pedagogueName = '';
+    const directorName = '';
     const studentName = activeStudent?.name || (activeStudent as any)?.full_name || 'Estudante';
     const studentReg = activeStudent?.registration_code || (activeStudent as any)?.code || (activeStudent as any)?.ra || '';
     const studentClassStr = activeClassName;
@@ -524,13 +532,16 @@ export function RelatoriosTab({
       if (res.success && res.report) {
         setCurrentReport(res.report);
         setEditableHtml(res.report.report_content);
+        loadReportsHistory();
       } else {
-        setCurrentReport(reportRecord);
-        setEditableHtml(htmlReportContent);
+        setIsGeneratingAI(false);
+        showToast(res.error || 'Não foi possível salvar o relatório. Tente de novo.', 'error');
+        return;
       }
-    } catch (e) {
-      setCurrentReport(reportRecord);
-      setEditableHtml(htmlReportContent);
+    } catch (e: any) {
+      setIsGeneratingAI(false);
+      showToast(e?.message || 'Não foi possível salvar o relatório. Tente de novo.', 'error');
+      return;
     }
 
     setIsGeneratingAI(false);
@@ -555,7 +566,7 @@ export function RelatoriosTab({
         setIsEditingMode(false);
         loadReportsHistory();
       } else {
-        showToast('Erro ao salvar alterações.', 'error');
+        showToast(res.error || 'Não foi possível salvar as alterações.', 'error');
       }
     } catch (e: any) {
       showToast(e.message || 'Erro ao salvar', 'error');
@@ -575,11 +586,11 @@ export function RelatoriosTab({
       });
 
       if (res.success) {
-        showToast('Relatório enviado com sucesso para a Central Pedagógica!');
+        showToast('Relatório enviado para a coordenação pedagógica. Você recebe o retorno nos Comunicados.');
         setCurrentReport(prev => prev ? { ...prev, status: 'pending_review' } : null);
         loadReportsHistory();
       } else {
-        showToast('Erro ao enviar para a pedagoga.', 'error');
+        showToast(res.error || 'Não foi possível enviar. Tente de novo.', 'error');
       }
     } catch (e: any) {
       showToast(e.message || 'Erro ao submeter relatório', 'error');
@@ -618,15 +629,15 @@ export function RelatoriosTab({
       </head>
       <body>
         <div class="header-box">
-          <h1>Colégio Modelo de Educação Integral</h1>
-          <h2>Central da Coordenação Pedagógica • Classium</h2>
+          <h1>${schoolName || ''}</h1>
+          <h2>Coordenação pedagógica</h2>
         </div>
         <div>
           <h2>${reportToExport.title}</h2>
           <table class="info-table">
             <tr>
               <td><strong>Estudante:</strong> ${reportToExport.student_name}</td>
-              <td><strong>Matrícula RA:</strong> ${reportToExport.student_registration || '2024-901-008'}</td>
+              <td><strong>Matrícula RA:</strong> ${reportToExport.student_registration || '—'}</td>
             </tr>
             <tr>
               <td><strong>Turma:</strong> ${reportToExport.student_class}</td>
@@ -649,13 +660,13 @@ export function RelatoriosTab({
             </div>
             <div class="sig-col">
               <div class="sig-line">
-                <strong>${reportToExport.pedagogue_name || 'Coordenação Pedagógica'}</strong><br/>
+                <strong>${reportToExport.status === 'approved' ? reportToExport.pedagogue_name || '' : ''}</strong><br/>
                 Pedagogo(a)
               </div>
             </div>
             <div class="sig-col">
               <div class="sig-line">
-                <strong>${reportToExport.director_name || 'Direção Escolar'}</strong><br/>
+                <strong>${reportToExport.director_name || ''}</strong><br/>
                 Direção Geral
               </div>
             </div>
@@ -884,6 +895,70 @@ export function RelatoriosTab({
       {/* ========================================================================= */}
       {activeTab === 'gerador' && (
         <div className="space-y-6">
+
+          {/* MEUS RELATÓRIOS (enviados, devolvidos e aprovados) */}
+          {wizardStep === 1 && historyReports.length > 0 && (
+            <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl p-5 md:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-[16px] font-semibold text-[var(--text-heading)]">Meus relatórios</h3>
+                  <p className="text-[13px] text-[var(--text-muted)]">Acompanhe o que você enviou. Os devolvidos podem ser corrigidos e reenviados.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    aria-label="Situação"
+                    value={historyFilterStatus}
+                    onChange={(e) => setHistoryFilterStatus(e.target.value)}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[13px]"
+                  >
+                    <option value="todos">Todos</option>
+                    <option value="rascunho">Rascunhos</option>
+                    <option value="pending_review">Aguardando revisão</option>
+                    <option value="rejected">Devolvidos</option>
+                    <option value="approved">Aprovados</option>
+                  </select>
+                  <input
+                    type="search"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Buscar estudante ou título"
+                    className="w-56 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[13px]"
+                  />
+                </div>
+              </div>
+              <ul className="divide-y divide-[var(--border)]">
+                {filteredHistory.slice(0, 20).map((rep) => (
+                  <li key={rep.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="truncate text-[14px] font-semibold text-[var(--text-heading)]">{rep.title || 'Relatório'} · {rep.student_name}</p>
+                      <p className="text-[12px] text-[var(--text-muted)]">
+                        {rep.status === 'approved' ? `Aprovado${rep.pedagogue_name ? ` por ${rep.pedagogue_name}` : ''}` :
+                         rep.status === 'rejected' ? 'Devolvido para ajustes' :
+                         rep.status === 'pending_review' || rep.status === 'em_revisao' ? 'Aguardando revisão da coordenação' : 'Rascunho'}
+                        {' · '}{new Date(rep.updated_at || rep.created_at).toLocaleDateString('pt-BR')}
+                      </p>
+                      {rep.status === 'rejected' && rep.comments && (
+                        <p className="mt-1 rounded-xl bg-[#FDECEC] px-3 py-2 text-[12px] text-[#8A1C13]">Orientações: {rep.comments}</p>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => {
+                        setCurrentReport(rep);
+                        setEditableHtml(rep.report_content || '');
+                        if (rep.structured_content && typeof rep.structured_content === 'object') setFormData((prev: any) => ({ ...prev, ...rep.structured_content }));
+                        setIsEditingMode(rep.status === 'rejected');
+                        setWizardStep(5);
+                      }}
+                      className="shrink-0 rounded-xl border border-[var(--border)] px-3 py-1.5 text-[12px] font-semibold text-[var(--text-heading)] hover:border-[var(--accent)]"
+                    >
+                      {rep.status === 'rejected' || rep.status === 'rascunho' ? 'Abrir e corrigir' : 'Abrir'}
+                    </button>
+                  </li>
+                ))}
+                {filteredHistory.length === 0 && <li className="py-3 text-[13px] text-[var(--text-muted)]">Nenhum relatório neste filtro.</li>}
+              </ul>
+            </div>
+          )}
 
           {/* ETAPA 1: SELECIONAR ESTUDANTE (TURMA JÁ SELECIONADA ACIMA EM MINHAS TURMAS) */}
           {wizardStep === 1 && (
@@ -1223,7 +1298,8 @@ export function RelatoriosTab({
                     'bg-[var(--bg-card-alt)] text-[var(--text-body)] border-[var(--border)]'
                   }`}>
                     {currentReport.status === 'approved' ? ' Aprovado' :
-                     currentReport.status === 'pending_review' ? ' Aguardando Revisão Pedagógica' :
+                     currentReport.status === 'pending_review' || currentReport.status === 'em_revisao' ? ' Aguardando revisão da coordenação' :
+                     currentReport.status === 'rejected' ? ' Devolvido para ajustes' :
                      ' Rascunho do Professor'}
                   </span>
                 </div>
@@ -1285,18 +1361,26 @@ export function RelatoriosTab({
                     </button>
                   )}
 
-                  {currentReport.status === 'rascunho' && (
+                  {(currentReport.status === 'rascunho' || currentReport.status === 'rejected') && (
                     <button
                       onClick={handleSubmitToPedagoga}
                       disabled={savingAction}
                       className="px-4 py-1.5 bg-[var(--accent)] hover:bg-gold-light text-[var(--accent-fg)] font-semibold rounded-xl text-xs flex items-center gap-1.5 shadow-md cursor-pointer"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>Enviar p/ Pedagoga</span>
+                      <span>{currentReport.status === 'rejected' ? 'Reenviar para a coordenação' : 'Enviar para a coordenação'}</span>
                     </button>
                   )}
                 </div>
               </div>
+
+              {currentReport.status === 'rejected' && currentReport.comments && (
+                <div className="rounded-2xl border border-[#F5C2C0] bg-[#FDECEC] p-4 text-[13px] text-[#8A1C13] print:hidden">
+                  <strong className="block">Orientações da coordenação{currentReport.pedagogue_name ? ` (${currentReport.pedagogue_name})` : ''}:</strong>
+                  {currentReport.comments}
+                  <span className="mt-1 block text-[12px]">Corrija o texto, salve a edição e clique em "Reenviar para a coordenação".</span>
+                </div>
+              )}
 
               {/* DOCUMENTO OFICIAL A4 FORMATADO */}
               <div 
@@ -1310,11 +1394,11 @@ export function RelatoriosTab({
                       C
                     </div>
                     <h1 className="font-serif font-semibold text-base md:text-lg text-[var(--text-heading)]">
-                      COLÉGIO MODELO DE EDUCAÇÃO INTEGRAL
+                      {(schoolName || '').toUpperCase()}
                     </h1>
                   </div>
                   <p className="text-[11px] text-[var(--text-body)] font-bold">
-                    COORDENAÇÃO PEDAGÓGICA • DOCUMENTAÇÃO OFICIAL CLASSIUM
+                    COORDENAÇÃO PEDAGÓGICA
                   </p>
                 </div>
 
@@ -1324,7 +1408,7 @@ export function RelatoriosTab({
                     {currentReport.title}
                   </h2>
                   <span className="text-[10px] text-[var(--text-muted)] font-mono">
-                    Emitido em {new Date(currentReport.created_at).toLocaleDateString('pt-BR')} • Protocolo: {currentReport.id}
+                    Emitido em {new Date(currentReport.created_at).toLocaleDateString('pt-BR')}
                   </span>
                 </div>
 
@@ -1335,7 +1419,7 @@ export function RelatoriosTab({
                       <td className="p-2 border-r border-[var(--border)] font-bold text-[var(--text-body)] w-1/4">Estudante:</td>
                       <td className="p-2 border-r border-[var(--border)] font-semibold text-[var(--text-heading)] w-2/4">{currentReport.student_name}</td>
                       <td className="p-2 border-r border-[var(--border)] font-bold text-[var(--text-body)] w-1/8">Matrícula:</td>
-                      <td className="p-2 font-mono text-[var(--text-heading)]">{currentReport.student_registration || '2024-901-008'}</td>
+                      <td className="p-2 font-mono text-[var(--text-heading)]">{currentReport.student_registration || '—'}</td>
                     </tr>
                     <tr className="border-b border-[var(--border)]">
                       <td className="p-2 border-r border-[var(--border)] font-bold text-[var(--text-body)]">Turma / Turno:</td>
@@ -1383,13 +1467,13 @@ export function RelatoriosTab({
                   </div>
                   <div>
                     <div className="border-t border-[var(--border)] pt-1 w-4/5 mx-auto font-bold text-[var(--text-heading)]">
-                      {currentReport.pedagogue_name || 'Coordenação Pedagógica'}
+                      {currentReport.status === 'approved' ? currentReport.pedagogue_name || '' : ''}
                     </div>
                     <span className="text-[10px] text-[var(--text-body)] block">Coordenação Pedagógica</span>
                   </div>
                   <div>
                     <div className="border-t border-[var(--border)] pt-1 w-4/5 mx-auto font-bold text-[var(--text-heading)]">
-                      {currentReport.director_name || 'Direção Geral'}
+                      {currentReport.director_name || ''}
                     </div>
                     <span className="text-[10px] text-[var(--text-body)] block">Direção Escolar</span>
                   </div>

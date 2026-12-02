@@ -19,6 +19,12 @@ export interface ConductRecordPayload {
   year?: number;
   recordedByName?: string;
   idempotencyKey?: string;
+  /** soma dos descontos dos itens marcados (a tela calcula) */
+  points?: number;
+  /** itens marcados (advertências/elogios) */
+  items?: string[];
+  notifyFamily?: boolean;
+  alertPedagogical?: boolean;
 }
 
 export interface ConductRecordResult {
@@ -116,284 +122,54 @@ export interface PedagogicalClassRadarItem {
 }
 
 /**
- * 1. Registra Ocorrência de Conduta (via RPC atômica transacional no Supabase)
+ * 1. Registra ocorrência de conduta (advertência ou elogio).
+ * Tudo é gravado de uma vez por uma função segura do banco: a ocorrência, a nova
+ * pontuação e, se pedido, o aviso para a família. Se falhar, nada é descontado
+ * e o erro volta para a tela (nunca mostra "registrado" sem ter gravado).
  */
 export async function createConductOccurrence(payload: ConductRecordPayload): Promise<ConductRecordResult> {
   const idempotencyKey = payload.idempotencyKey || `occ_${payload.studentId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-  const occurrenceDate = payload.occurrenceDate || new Date().toISOString().split('T')[0];
-  const quarter = payload.quarter || payload.termNumber || 1;
-  const year = payload.year || new Date().getFullYear();
-
   try {
-    // 1. Tentar executar a RPC atômica oficial
-    const { data, error } = await supabase.rpc('fn_record_classium_occurrence', {
-      p_student_id: payload.studentId,
-      p_class_id: payload.classId || null,
-      p_teacher_id: payload.teacherId || null,
-      p_record_type: payload.recordType,
-      p_title: payload.title,
-      p_description: payload.description,
-      p_actions_taken: payload.actionsTaken || payload.actionTaken || '',
-      p_occurrence_date: occurrenceDate,
-      p_quarter: quarter,
-      p_year: year,
-      p_recorded_by_name: payload.recordedByName || 'Professor Docente',
-      p_idempotency_key: idempotencyKey,
-      p_organization_id: payload.organizationId || null,
-      p_school_id: payload.schoolId || null,
-      p_academic_year_id: payload.academicYearId || null,
-      p_term_number: quarter,
-      p_severity: payload.severity || (payload.recordType === 'elogio' ? 'Elogio' : payload.recordType === 'gravissima' ? 'Gravíssima' : payload.recordType === 'media' ? 'Média' : 'Leve'),
-      p_action_taken: payload.actionsTaken || payload.actionTaken || ''
-    });
-
-    if (!error && data) {
-      return {
-        success: true,
-        occurrenceId: data.occurrence_id,
-        conductRecordId: data.conduct_record_id,
-        studentId: data.student_id || payload.studentId,
-        studentName: data.student_name,
-        severity: data.severity,
-        pointsDeducted: data.points_deducted,
-        balanceBefore: data.balance_before,
-        newBalance: data.new_balance,
-        pointsLost: data.points_lost,
-        milestone10Triggered: data.milestone_10_triggered,
-        milestone15Triggered: data.milestone_15_triggered,
-        milestone20Triggered: data.milestone_20_triggered,
-        message: data.message
-      };
-    }
-  } catch (rpcErr) {
-    console.warn('[createConductOccurrence] RPC fn_record_classium_occurrence fallback to direct insert:', rpcErr);
-  }
-
-  // 2. Fallback resiliente direto no Supabase
-  try {
-    let deduction = 0.5;
-    let severity = 'Leve';
-    let isPositive = false;
-    let isUrgent = false;
-
-    if (payload.recordType === 'elogio') {
-      deduction = 0.0;
-      severity = 'Elogio';
-      isPositive = true;
-    } else if (payload.recordType === 'gravissima') {
-      deduction = 2.0;
-      severity = 'Gravíssima';
-      isUrgent = true;
-    } else if (payload.recordType === 'media') {
-      deduction = 1.0;
-      severity = 'Média';
-    }
-
-    // 2.1 Inserir em occurrences
-    const { data: occData, error: occError } = await supabase.from('occurrences').insert([{
-      organization_id: payload.organizationId || null,
-      school_id: payload.schoolId || null,
-      student_id: payload.studentId,
-      class_id: payload.classId || null,
-      teacher_id: payload.teacherId || null,
-      recorded_by_name: payload.recordedByName || 'Professor Docente',
-      occurrence_type: payload.recordType,
-      record_type: payload.recordType,
-      severity,
-      title: payload.title,
-      description: payload.description,
-      actions_taken: payload.actionsTaken || payload.actionTaken || (isPositive ? 'Elogio no Diário Oficial' : 'Registro de Conduta'),
-      points_deducted: deduction,
-      is_positive: isPositive,
-      is_urgent: isUrgent,
-      occurrence_date: occurrenceDate,
-      quarter,
-      year,
-      idempotency_key: idempotencyKey,
-      status: 'Registrada'
-    }]).select().single();
-
-    if (occError) {
-      console.warn('Direct occurrences insert notice:', occError);
-    }
-
-    const occId = occData?.id || `occ_${Date.now()}`;
-
-    // 2.2 Inserir em student_conduct_records para compatibilidade
-    try {
-      await supabase.from('student_conduct_records').insert([{
-        organization_id: payload.organizationId || null,
-        school_id: payload.schoolId || null,
+    const { data, error } = await supabase.rpc('classium_record_occurrence', {
+      p: {
         student_id: payload.studentId,
         class_id: payload.classId || null,
         teacher_id: payload.teacherId || null,
-        date: occurrenceDate,
-        type: payload.recordType,
+        record_type: payload.recordType,
         title: payload.title,
         description: payload.description,
-        action_taken: payload.actionsTaken || payload.actionTaken || '',
-        parent_notified: true,
-        severity,
-        points_deducted: deduction,
-        is_positive: isPositive,
-        status: 'Registrada',
-        academic_year_id: payload.academicYearId || null,
-        term_number: quarter
-      }]);
-    } catch (_) {}
+        points: payload.points ?? null,
+        items: payload.items || [],
+        notify_family: payload.notifyFamily ?? true,
+        alert_pedagogical: payload.alertPedagogical ?? true,
+        recorded_by_name: payload.recordedByName || null,
+        idempotency_key: idempotencyKey,
+      },
+    });
 
-    // 2.3 Calcular total de perdas e atualizar saldo
-    let totalPointsLost = deduction;
-    try {
-      const { data: allStudentOccs } = await supabase
-        .from('occurrences')
-        .select('points_deducted, is_positive')
-        .eq('student_id', payload.studentId)
-        .eq('quarter', quarter)
-        .eq('year', year);
-
-      if (allStudentOccs && Array.isArray(allStudentOccs)) {
-        totalPointsLost = allStudentOccs
-          .filter((o: any) => !o.is_positive && typeof o.points_deducted === 'number')
-          .reduce((acc: number, curr: any) => acc + Number(curr.points_deducted), 0);
+    if (error) {
+      const m = (error.message || '').toLowerCase();
+      if (m.includes('classium_record_occurrence') || m.includes('could not find the function')) {
+        return { success: false, error: 'O sistema da escola precisa de uma atualização para registrar no diário. Avise o suporte.' };
       }
-
-      const newBalance = Math.max(0, 20.0 - totalPointsLost);
-      const balanceBefore = 20.0 - (totalPointsLost - deduction);
-      const milestone10 = totalPointsLost >= 10.0;
-      const milestone15 = totalPointsLost >= 15.0;
-      const milestone20 = totalPointsLost >= 20.0;
-
-      await supabase.from('student_conduct_quarterly_scores').upsert({
-        organization_id: payload.organizationId || null,
-        school_id: payload.schoolId || null,
-        student_id: payload.studentId,
-        quarter,
-        year,
-        base_points: 20.0,
-        points_lost: totalPointsLost,
-        current_balance: newBalance,
-        milestone_10_notified: milestone10,
-        milestone_15_notified: milestone15,
-        milestone_20_notified: milestone20,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'student_id,quarter,year' });
-
-      // Upsert espelho student_conduct_scores
-      try {
-        await supabase.from('student_conduct_scores').upsert({
-          organization_id: payload.organizationId || null,
-          school_id: payload.schoolId || null,
-          student_id: payload.studentId,
-          class_id: payload.classId || null,
-          academic_year_id: payload.academicYearId || null,
-          term_number: quarter,
-          base_score: 20.0,
-          points_lost: totalPointsLost,
-          current_score: newBalance,
-          milestone_10_notified: milestone10,
-          milestone_15_notified: milestone15,
-          milestone_20_notified: milestone20,
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'student_id,term_number' });
-      } catch (_) {}
-
-      // 2.4 Gravar movimento
-      if (deduction > 0 || isPositive) {
-        try {
-          await supabase.from('student_conduct_movements').insert([{
-            organization_id: payload.organizationId || null,
-            school_id: payload.schoolId || null,
-            student_id: payload.studentId,
-            occurrence_id: occId,
-            quarter,
-            year,
-            movement_type: isPositive ? 'elogio' : 'deduction',
-            severity,
-            points_applied: deduction,
-            points_amount: deduction,
-            points_change: -deduction,
-            previous_score: balanceBefore,
-            new_score: newBalance,
-            balance_before: balanceBefore,
-            balance_after: newBalance,
-            reason: payload.title || `Advertência ${severity}`,
-            created_by: payload.recordedByName || 'Professor Docente',
-            created_at: new Date().toISOString()
-          }]);
-        } catch (movErr) {
-          console.warn('Direct conduct movement insert notice:', movErr);
-        }
-      }
-    } catch (scoreUpsertErr) {
-      console.warn('Direct quarterly score upsert notice:', scoreUpsertErr);
+      return { success: false, error: 'Não foi possível registrar. Nada foi descontado; tente de novo.' };
     }
-
-    // 2.5 Criar Comunicação para os Responsáveis
-    try {
-      const commTitle = isPositive 
-        ? `⭐ Elogio Pedagógico Registrado` 
-        : `⚠️ Registro de Conduta: Advertência ${severity} (-${deduction.toFixed(1)} pts)`;
-
-      const commContent = `Informamos que foi lançado um novo registro no Diário de Bordo escolar para o estudante.\n\n` +
-        `• Motivo: ${payload.title}\n` +
-        `• Detalhes: ${payload.description}\n` +
-        `• Ações: ${payload.actionsTaken || payload.actionTaken || 'Registro pedagógico'}\n` +
-        `• Saldo Atual do Trimestre: ${(20.0 - totalPointsLost).toFixed(1)} / 20.0 pontos.`;
-
-      const { data: commData } = await supabase.from('communications').insert([{
-        organization_id: payload.organizationId || null,
-        school_id: payload.schoolId || null,
-        title: commTitle,
-        content: commContent,
-        type: isUrgent ? 'urgent' : (isPositive ? 'general' : 'behavior'),
-        target_type: 'student',
-        target_student_id: payload.studentId,
-        class_id: payload.classId || null,
-        created_by_name: payload.recordedByName || 'Professor Docente',
-        status: 'published',
-        created_at: new Date().toISOString()
-      }]).select('id').maybeSingle();
-
-      if (commData?.id) {
-        const { data: srlLinks } = await supabase
-          .from('student_responsible_links')
-          .select('guardian_id')
-          .eq('student_id', payload.studentId);
-
-        if (srlLinks && srlLinks.length > 0) {
-          const recipientsPayload = srlLinks.map((link: any) => ({
-            communication_id: commData.id,
-            recipient_type: 'guardian',
-            recipient_id: link.guardian_id,
-            status: 'delivered',
-            read_at: null,
-            created_at: new Date().toISOString()
-          }));
-
-          await supabase.from('communication_recipients').insert(recipientsPayload);
-        }
-      }
-    } catch (commErr) {
-      console.warn('Communication creation notice:', commErr);
+    if (!data?.success) {
+      if (data?.detail) console.error('[createConductOccurrence]', data.detail);
+      return { success: false, error: data?.error || 'Não foi possível registrar. Nada foi descontado; tente de novo.' };
     }
 
     return {
       success: true,
-      occurrenceId: occId,
+      occurrenceId: data.occurrence_id,
       studentId: payload.studentId,
-      severity,
-      pointsDeducted: deduction,
-      balanceBefore: 20.0 - (totalPointsLost - deduction),
-      newBalance: Math.max(0, 20.0 - totalPointsLost),
-      pointsLost: totalPointsLost
+      pointsDeducted: Number(data.points_deducted ?? 0),
+      pointsLost: Number(data.points_lost ?? 0),
+      newBalance: Number(data.new_balance ?? 20),
+      message: data.duplicate ? 'Este registro já tinha sido gravado.' : undefined,
     };
-  } catch (fbErr: any) {
-    console.error('Error saving occurrence:', fbErr);
-    return {
-      success: false,
-      error: fbErr?.message || 'Falha ao gravar ocorrência'
-    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Não foi possível registrar. Nada foi descontado; tente de novo.' };
   }
 }
 

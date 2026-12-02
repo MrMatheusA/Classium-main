@@ -17,6 +17,8 @@ import { documentTemplateService, GeneratedDocumentRecord } from '../../services
 import { generateRifaPages } from '../../utils/generateRifaPages';
 import { usePrintRifas } from '../../hooks/usePrintRifas';
 import { PrintableRifasBatch } from './PrintableRifasBatch';
+import { qrSvgPath } from '../../utils/qrCode';
+import { buildPixPayload } from '../../utils/pixPayload';
 import '../../styles/print-rifas.css';
 
 interface RouteDetails {
@@ -292,24 +294,25 @@ export function CommunicationEditor() {
 
   // Rifa state
   const [rifaState, setRifaState] = useState({
-    title: 'Ação entre Amigos: Formatura dos Estudantes do 9º ano',
-    text: 'A nossa escola está organizando esta ação beneficente com o objetivo de arrecadar fundos para transformar um dia incrível para os estudantes do 9º ano, trazer esse momento em especial e único na vida desses estudantes.',
+    title: '',
+    text: '',
     rules: 'Sorteio realizado pela Loteria Federal do dia estipulado. Se todos os bilhetes não forem vendidos, o sorteio será prorrogado. Bilhetes reservados devem ser pagos em até 48 horas.',
-    goal: 'Arrecadar fundos para a Formatura dos Alunos do 9º Ano.',
+    goal: '',
     value: 2.00,
-    prize: 'Uma airfry',
-    date: '18 de Dezembro de 2026, às 18:00h',
+    prize: '',
+    date: '',
     color: '#E57182',
     pixKey: '',
+    pixCity: '',
     sponsors: '',
     quantity: 1000,
     logoUrl: '',
     selectedArtTemplate: 'Solidário',
     sales: {} as { [num: string]: { name: string; phone: string; seller: string; sold: boolean } },
-    auditId: 'EDU-RIFA-2026-X9A7',
-    auditHash: '0x8f9a2b1c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a',
-    createdAt: '29/07/2026',
-    responsibleUser: 'Direção Escolar'
+    auditId: `RIFA-${new Date().getFullYear()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    auditHash: '',
+    createdAt: new Date().toLocaleDateString('pt-BR'),
+    responsibleUser: ''
   });
 
   const formatTicketNumber = (num: number, totalQuantity: number): string => {
@@ -457,7 +460,8 @@ export function CommunicationEditor() {
           logo,
           logoVisible: !!logo,
         }));
-        if (logo) setRifaState((prev) => (prev.logoUrl ? prev : { ...prev, logoUrl: logo }));
+        const city = pick(o.city, o.cidade, sc.city, sc.cidade);
+        setRifaState((prev) => ({ ...prev, logoUrl: prev.logoUrl || logo || '', pixCity: prev.pixCity || city || '' }));
       } catch {
         /* sem dados da escola: os campos ficam em branco para preencher à mão */
       } finally {
@@ -1147,30 +1151,108 @@ export function CommunicationEditor() {
     }
   };
 
-  // Image generator handler - generates pending thumbnail option
+  // Arte da rifa desenhada com o tema, o título e o prêmio (sem fotos aleatórias da internet)
+  const buildRifaThemeArt = useCallback(() => {
+    const colors: Record<string, [string, string, string]> = {
+      Solidário: ['#047857', '#34D399', '#ECFDF5'], 'Festa Junina': ['#B45309', '#F59E0B', '#FFFBEB'], 'Dia das Mães': ['#BE185D', '#F472B6', '#FDF2F8'],
+      'Dia dos Pais': ['#1D4ED8', '#60A5FA', '#EFF6FF'], Natal: ['#B91C1C', '#16A34A', '#FEF2F2'], Páscoa: ['#7E22CE', '#C084FC', '#FAF5FF'],
+      Feiras: ['#0369A1', '#38BDF8', '#F0F9FF'], Eventos: ['#B45309', '#FBBF24', '#FFFBEB'], Esportes: ['#C2410C', '#FB923C', '#FFF7ED'],
+      Campanhas: ['#0F766E', '#2DD4BF', '#F0FDFA'], Projetos: ['#1D4ED8', '#93C5FD', '#F8FAFC'], Reuniões: ['#334155', '#94A3B8', '#F1F5F9'],
+      Pedagógico: ['#B45309', '#FCD34D', '#FDFBF7'], Segurança: ['#A16207', '#FACC15', '#FEFCE8'],
+    };
+    const [dark, light, paper] = colors[rifaState.selectedArtTemplate] || colors['Solidário'];
+    const esc = (t: string) => (t || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+    const words = (rifaState.title || 'Ação entre amigos').split(/\s+/);
+    const lines: string[] = [];
+    words.forEach((w) => {
+      const last = lines[lines.length - 1];
+      if (last && (last + ' ' + w).length <= 20) lines[lines.length - 1] = last + ' ' + w;
+      else lines.push(w);
+    });
+    const titleSvg = lines.slice(0, 3).map((l, i) => `<text x="300" y="${250 + i * 54}" text-anchor="middle" font-size="46" font-weight="800" fill="${dark}">${esc(l)}</text>`).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+      <rect width="600" height="600" fill="${paper}"/>
+      <circle cx="80" cy="70" r="140" fill="${light}" opacity=".35"/><circle cx="560" cy="560" r="180" fill="${light}" opacity=".3"/>
+      <circle cx="540" cy="90" r="46" fill="${dark}" opacity=".12"/>
+      <rect x="40" y="40" width="520" height="520" rx="36" fill="none" stroke="${dark}" stroke-width="4" stroke-dasharray="14 10"/>
+      <text x="300" y="150" text-anchor="middle" font-size="22" font-weight="700" letter-spacing="6" fill="${dark}" opacity=".75">${esc((schoolName || 'AÇÃO ENTRE AMIGOS').toUpperCase().slice(0, 34))}</text>
+      ${titleSvg}
+      ${rifaState.prize ? `<rect x="110" y="${270 + Math.min(3, lines.length) * 54}" width="380" height="64" rx="32" fill="${dark}"/><text x="300" y="${312 + Math.min(3, lines.length) * 54}" text-anchor="middle" font-size="26" font-weight="700" fill="#fff">${esc(('Prêmio: ' + rifaState.prize).slice(0, 30))}</text>` : ''}
+      ${rifaState.value ? `<text x="300" y="520" text-anchor="middle" font-size="30" font-weight="800" fill="${dark}">${esc(Number(rifaState.value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }))}</text>` : ''}
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }, [rifaState.selectedArtTemplate, rifaState.title, rifaState.prize, rifaState.value, schoolName]);
+
   const handleGenerateRifaImage = () => {
-    setIsRifaImageLoading(true);
-    setTimeout(() => {
-      const samplePics = [
-        'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&q=80&w=600',
-        'https://images.unsplash.com/photo-1427504494785-3a9ca7044f45?auto=format&fit=crop&q=80&w=600',
-        'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?auto=format&fit=crop&q=80&w=600',
-        'https://images.unsplash.com/photo-1503676260728-1c00da094a0b?auto=format&fit=crop&q=80&w=600',
-        'https://images.unsplash.com/photo-1577896851231-70ef18881754?auto=format&fit=crop&q=80&w=600'
-      ];
-      const selectedPic = samplePics[Math.floor(Math.random() * samplePics.length)];
-      setRifaPendingGeneratedImage(selectedPic);
-      setIsRifaImageLoading(false);
-      setAiSuccessMessage('Nova opção de arte gerada pela IA Classium! Escolha se deseja utilizar. ');
-      setTimeout(() => setAiSuccessMessage(''), 4000);
-    }, 1200);
+    setRifaPendingGeneratedImage(buildRifaThemeArt());
+  };
+
+  const handleUploadRifaImage = (file?: File | null) => {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) {
+      setAiSuccessMessage('Escolha um arquivo de imagem (JPG, PNG ou WEBP).');
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      setAiSuccessMessage('A imagem precisa ter até 3 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setRifaState((prev) => ({ ...prev, logoUrl: String(reader.result || '') }));
+    reader.readAsDataURL(file);
+  };
+
+  // Pix "copia e cola" e QR Code da rifa (lidos pelos aplicativos dos bancos)
+  const rifaPixPayload = useMemo(
+    () => (rifaState.pixKey ? buildPixPayload({ key: rifaState.pixKey, name: schoolName || 'ESCOLA', city: rifaState.pixCity, amount: Number(rifaState.value) || 0, txid: rifaState.auditId }) : ''),
+    [rifaState.pixKey, rifaState.pixCity, rifaState.value, rifaState.auditId, schoolName],
+  );
+  const rifaPixQr = useMemo(() => (rifaPixPayload ? qrSvgPath(rifaPixPayload) : null), [rifaPixPayload]);
+  const renderRifaPixQr = (cls: string) =>
+    rifaPixQr ? (
+      <svg viewBox={`0 0 ${rifaPixQr.size} ${rifaPixQr.size}`} shapeRendering="crispEdges" className={cls} role="img" aria-label="QR Code Pix">
+        <rect width="100%" height="100%" fill="#fff" />
+        <path d={rifaPixQr.d} fill="#000" />
+      </svg>
+    ) : (
+      <div className={`${cls} flex items-center justify-center text-center text-[6px] leading-tight text-[var(--text-muted)]`}>Informe a chave Pix</div>
+    );
+
+  // IA: preenche os textos da rifa a partir de uma descrição
+  const [rifaAiDescription, setRifaAiDescription] = useState('');
+  const [rifaFormMessage, setRifaFormMessage] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
+  const handleRifaWriteWithAi = async () => {
+    const desc = rifaAiDescription.trim();
+    if (!desc) {
+      setRifaFormMessage({ tone: 'danger', text: 'Descreva para que é a rifa (ex.: arrecadar para a formatura do 9º ano).' });
+      return;
+    }
+    setIsRifaAiLoading(true);
+    setRifaFormMessage(null);
+    try {
+      const response = await fetch('/api/rifas/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ description: desc }) });
+      if (!response.ok) throw new Error();
+      const g = await response.json();
+      setRifaState((prev) => ({
+        ...prev,
+        title: g.title || prev.title,
+        text: g.text || prev.text,
+        rules: g.rules || prev.rules,
+        goal: g.goal || prev.goal,
+      }));
+      setRifaFormMessage({ tone: 'success', text: 'Textos sugeridos. Confira e ajuste antes de imprimir. Prêmio, valor, data e Pix continuam como você preencheu.' });
+    } catch {
+      setRifaFormMessage({ tone: 'danger', text: 'Não foi possível sugerir os textos agora. Preencha à mão ou tente de novo.' });
+    } finally {
+      setIsRifaAiLoading(false);
+    }
   };
 
   const handleApplyRifaImage = () => {
     if (rifaPendingGeneratedImage) {
       setRifaState(prev => ({ ...prev, logoUrl: rifaPendingGeneratedImage }));
       setRifaPendingGeneratedImage(null);
-      setAiSuccessMessage('Arte inserida automaticamente na rifa! ');
+      setAiSuccessMessage('Arte aplicada na rifa.');
       setTimeout(() => setAiSuccessMessage(''), 3000);
     }
   };
@@ -1437,6 +1519,128 @@ export function CommunicationEditor() {
     return themes[themeName] || themes['Solidário'];
   };
 
+  const renderRifaForm = () => {
+    const inp = 'w-full rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[13px] text-[var(--text-heading)] outline-none focus:border-[var(--accent)]';
+    const lbl = 'mb-1 block text-[12px] font-semibold text-[var(--text-heading)]';
+    const set = (k: string, v: any) => setRifaState((prev) => ({ ...prev, [k]: v }));
+    const missing = [!rifaState.title && 'título', !rifaState.prize && 'prêmio', !rifaState.date && 'data do sorteio', !(rifaState.value > 0) && 'valor'].filter(Boolean);
+    return (
+      <div className="space-y-4 rounded-3xl border border-[var(--border)] bg-[var(--bg-card)] p-5">
+        <div>
+          <h3 className="text-[16px] font-semibold text-[var(--text-heading)]">Dados da rifa</h3>
+          <p className="text-[12px] text-[var(--text-muted)]">O bilhete ao lado e a impressão mudam na hora.</p>
+        </div>
+        {missing.length > 0 && (
+          <p className="rounded-xl bg-[#FEF4E6] px-3 py-2 text-[12px] text-[#7A4505]">Falta preencher: {missing.join(', ')}.</p>
+        )}
+        {rifaFormMessage && (
+          <p className={`rounded-xl px-3 py-2 text-[12px] ${rifaFormMessage.tone === 'success' ? 'bg-[#E7F6EE] text-[#0E5A38]' : 'bg-[#FDECEC] text-[#8A1C13]'}`}>{rifaFormMessage.text}</p>
+        )}
+        <div className="rounded-2xl bg-[var(--bg-card-alt)] p-3">
+          <label className={lbl} htmlFor="rifa-ia">Sugerir textos com IA (opcional)</label>
+          <textarea id="rifa-ia" rows={2} value={rifaAiDescription} onChange={(e) => setRifaAiDescription(e.target.value)} placeholder="Ex.: arrecadar para a formatura do 9º ano" className={inp} />
+          <button type="button" onClick={handleRifaWriteWithAi} disabled={isRifaAiLoading} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-3.5 text-[12px] font-semibold text-[var(--text-heading)] hover:border-[var(--accent)] disabled:opacity-60">
+            <Sparkles className="h-3.5 w-3.5" /> {isRifaAiLoading ? 'Escrevendo…' : 'Sugerir título, texto e regras'}
+          </button>
+        </div>
+        <div>
+          <label className={lbl} htmlFor="rifa-title">Título</label>
+          <input id="rifa-title" value={rifaState.title} onChange={(e) => set('title', e.target.value)} placeholder="Ex.: Ação entre amigos da formatura" className={inp} />
+        </div>
+        <div>
+          <label className={lbl} htmlFor="rifa-text">Texto do bilhete</label>
+          <textarea id="rifa-text" rows={3} value={rifaState.text} onChange={(e) => set('text', e.target.value)} placeholder="Para que serve o dinheiro arrecadado" className={inp} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2">
+            <label className={lbl} htmlFor="rifa-prize">Prêmio</label>
+            <input id="rifa-prize" value={rifaState.prize} onChange={(e) => set('prize', e.target.value)} placeholder="Ex.: uma bicicleta" className={inp} />
+          </div>
+          <div>
+            <label className={lbl} htmlFor="rifa-value">Valor (R$)</label>
+            <input id="rifa-value" type="number" min={0} step="0.5" value={rifaState.value} onChange={(e) => set('value', Math.max(0, Number(e.target.value) || 0))} className={inp} />
+          </div>
+          <div>
+            <label className={lbl} htmlFor="rifa-qty">Quantidade de bilhetes</label>
+            <input id="rifa-qty" type="number" min={10} max={100000} value={rifaState.quantity} onChange={(e) => handleQuantityChange(Number(e.target.value) || 10)} className={inp} />
+          </div>
+          <div className="col-span-2">
+            <label className={lbl} htmlFor="rifa-date">Data do sorteio</label>
+            <input id="rifa-date" value={rifaState.date} onChange={(e) => set('date', e.target.value)} placeholder="Ex.: 18/12, às 18h, pela Loteria Federal" className={inp} />
+          </div>
+        </div>
+        <div>
+          <label className={lbl} htmlFor="rifa-rules">Regras</label>
+          <textarea id="rifa-rules" rows={2} value={rifaState.rules} onChange={(e) => set('rules', e.target.value)} className={inp} />
+        </div>
+        <div>
+          <label className={lbl} htmlFor="rifa-sponsors">Apoio (opcional)</label>
+          <input id="rifa-sponsors" value={rifaState.sponsors} onChange={(e) => set('sponsors', e.target.value)} placeholder="Empresas ou pessoas que apoiam" className={inp} />
+        </div>
+        <div className="grid grid-cols-[1fr_120px] gap-3">
+          <div>
+            <label className={lbl} htmlFor="rifa-pix">Chave Pix (opcional)</label>
+            <input id="rifa-pix" value={rifaState.pixKey} onChange={(e) => set('pixKey', e.target.value)} placeholder="CNPJ, e-mail, telefone ou chave aleatória" className={inp} />
+          </div>
+          <div>
+            <label className={lbl} htmlFor="rifa-pix-city">Cidade</label>
+            <input id="rifa-pix-city" value={rifaState.pixCity} onChange={(e) => set('pixCity', e.target.value)} placeholder="Cidade" className={inp} />
+          </div>
+        </div>
+        {rifaPixPayload && (
+          <p className="text-[11px] text-[var(--text-muted)]">O QR Code do bilhete abre o Pix no banco já com o valor de {Number(rifaState.value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}. Teste com o seu celular antes de imprimir.</p>
+        )}
+        <div>
+          <label className={lbl} htmlFor="rifa-theme">Tema e cores</label>
+          <select id="rifa-theme" value={rifaState.selectedArtTemplate} onChange={(e) => set('selectedArtTemplate', e.target.value)} className={inp}>
+            {['Solidário', 'Festa Junina', 'Dia das Mães', 'Dia dos Pais', 'Natal', 'Páscoa', 'Feiras', 'Eventos', 'Esportes', 'Campanhas', 'Projetos', 'Pedagógico', 'Segurança'].map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-2 rounded-2xl border border-[var(--border)] p-3">
+          <p className={lbl}>Imagem da rifa</p>
+          {rifaState.logoUrl ? (
+            <img src={rifaState.logoUrl} alt="Imagem da rifa" className="h-28 w-full rounded-xl object-cover" />
+          ) : (
+            <p className="text-[12px] text-[var(--text-muted)]">Sem imagem. Envie uma foto do prêmio ou gere uma arte com o tema.</p>
+          )}
+          {rifaPendingGeneratedImage && (
+            <div className="space-y-2 rounded-xl bg-[var(--bg-card-alt)] p-2">
+              <img src={rifaPendingGeneratedImage} alt="Arte sugerida" className="h-28 w-full rounded-lg object-contain" />
+              <div className="flex gap-2">
+                <button type="button" onClick={handleApplyRifaImage} className="h-8 flex-1 rounded-full bg-[var(--accent)] text-[12px] font-semibold text-[var(--accent-fg)]">Usar esta arte</button>
+                <button type="button" onClick={() => setRifaPendingGeneratedImage(null)} className="h-8 rounded-full border border-[var(--border)] px-3 text-[12px] font-semibold">Descartar</button>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] px-3 text-[12px] font-semibold text-[var(--text-heading)] hover:border-[var(--accent)]">
+              <Image className="h-3.5 w-3.5" /> Enviar imagem
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => { handleUploadRifaImage(e.target.files?.[0]); e.target.value = ''; }} />
+            </label>
+            <button type="button" onClick={handleGenerateRifaImage} className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border)] px-3 text-[12px] font-semibold text-[var(--text-heading)] hover:border-[var(--accent)]">
+              <Palette className="h-3.5 w-3.5" /> Gerar arte com o tema
+            </button>
+            {headerConfig.logo && rifaState.logoUrl !== headerConfig.logo && (
+              <button type="button" onClick={() => set('logoUrl', headerConfig.logo)} className="inline-flex h-8 items-center rounded-full border border-[var(--border)] px-3 text-[12px] font-semibold text-[var(--text-heading)]">Usar logo da escola</button>
+            )}
+            {rifaState.logoUrl && (
+              <button type="button" onClick={() => set('logoUrl', '')} className="inline-flex h-8 items-center rounded-full px-3 text-[12px] font-semibold text-[#B42318]">Remover</button>
+            )}
+          </div>
+          {rifaState.logoUrl && (
+            <select aria-label="Posição da imagem" value={rifaImagePosition} onChange={(e) => setRifaImagePosition(e.target.value as any)} className={inp}>
+              <option value="right">Imagem ao lado do texto</option>
+              <option value="header">Imagem no topo do bilhete</option>
+              <option value="above_description">Imagem acima do texto</option>
+            </select>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const renderRifaWorkstation = () => {
     // Pagination calculation for batch print preview
     const startNum = Math.max(1, rifaBatchStartNum);
@@ -1646,15 +1850,10 @@ export function CommunicationEditor() {
 
                       <div className="pt-3 flex items-end justify-between border-t border-[var(--border)] mt-2">
                         <div className="text-[7px] text-[var(--text-muted)] leading-tight">
-                          <p className="font-bold">Classium Solidário</p>
+                          <p className="font-bold">{schoolName}</p>
                           <p className="font-mono text-[6px]">ID: {rifaState.auditId}</p>
                         </div>
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=60x60&data=pix:${rifaState.pixKey}`}
-                          alt="Pix QR"
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 border p-0.5 bg-[var(--bg-card)] rounded shadow-sm"
-                        />
+                        {renderRifaPixQr('w-10 h-10 border p-0.5 bg-white rounded shadow-sm')}
                       </div>
 
                       {/* Cut scissor icon indicators */}
@@ -1725,12 +1924,7 @@ export function CommunicationEditor() {
                             <span className="text-[7px] font-semibold text-[var(--text-muted)] uppercase tracking-widest">VALOR</span>
                             <span className="text-xs font-semibold text-[var(--text-heading)] font-mono py-0.5 font-bold">R$ {rifaState.value.toFixed(2)}</span>
                             <div className="w-11 h-11 bg-[var(--bg-card)] p-0.5 rounded border border-[var(--border)] mt-0.5">
-                              <img
-                                src={`https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=pix:${rifaState.pixKey}`}
-                                alt="Pix QR"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-contain"
-                              />
+                              {renderRifaPixQr('w-full h-full')}
                             </div>
                           </div>
                         </div>
@@ -1757,7 +1951,7 @@ export function CommunicationEditor() {
                             <p className="leading-tight"><strong className="text-[var(--text-body)]">Apoio:</strong> {rifaState.sponsors}</p>
                           )}
                           <p className="text-[7px] font-mono text-[var(--text-muted)] pt-0.5">
-                            Audit ID: {rifaState.auditId} • Hash: {rifaState.auditHash.substring(0, 10)}... • Resp: {rifaState.responsibleUser}
+                            Controle: {rifaState.auditId}
                           </p>
                         </div>
                         <div className="text-right shrink-0">
@@ -2341,8 +2535,9 @@ export function CommunicationEditor() {
 
       {/* 5. CRIAR RIFAS E AÇÕES */}
       {activeTab === 'midia' && (
-        <div className="w-full">
-          {renderRifaWorkstation()}
+        <div className="grid w-full items-start gap-5 xl:grid-cols-[minmax(320px,380px)_1fr]">
+          {renderRifaForm()}
+          <div className="min-w-0">{renderRifaWorkstation()}</div>
         </div>
       )}
 

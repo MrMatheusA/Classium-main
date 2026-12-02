@@ -16,6 +16,8 @@ import {
   syncNationalHolidaysToDb,
   checkCalendarConflicts,
   fetchCalendarMetadata,
+  saveSchoolCalendar,
+  SchoolCalendarRecord,
   calculateOfficialSchoolDays,
   getCategoryConfig,
   CalendarEventFromDb,
@@ -29,7 +31,18 @@ export interface EducaSharedCalendarProps {
   selectedUnit?: string;
 }
 
+/** Hoje no fuso de Brasília, AAAA-MM-DD */
+function todayInBrasilia(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+}
+
 export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarProps) {
+  const initialToday = todayInBrasilia();
   const { 
     premiumEvents, 
     setPremiumEvents, 
@@ -40,13 +53,20 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
   const [activeSubTab, setActiveSubTab] = useState<'annual' | 'monthly'>('annual');
 
   // Calendar Date State (Default current year/month/date)
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState<number>(0); // January (0-indexed)
-  const [selectedDate, setSelectedDate] = useState<string>('2026-01-01');
+  const [selectedYear, setSelectedYear] = useState<number>(() => Number(initialToday.slice(0, 4)));
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => Number(initialToday.slice(5, 7)) - 1);
+  const [selectedDate, setSelectedDate] = useState<string>(initialToday);
+  const [yearInput, setYearInput] = useState<string>(initialToday.slice(0, 4));
+  useEffect(() => setYearInput(String(selectedYear)), [selectedYear]);
+  const goToYear = (y: number) => {
+    if (!Number.isFinite(y) || y < 2000 || y > 2100) return;
+    setSelectedYear(y);
+  };
 
   // banco Data & Metadata State
   const [isLoadingRpc, setIsLoadingRpc] = useState<boolean>(true);
-  const [isManagerStaff, setIsManagerStaff] = useState<boolean>(true);
+  const [isManagerStaff, setIsManagerStaff] = useState<boolean>(false);
+  const [calendarRecord, setCalendarRecord] = useState<SchoolCalendarRecord | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [metadata, setMetadata] = useState<CalendarMetadata>({ classes: [], teachers: [], rooms: [] });
@@ -71,21 +91,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
   const [historyStack, setHistoryStack] = useState<PremiumCalendarEvent[][]>([]);
   const [redoStack, setRedoStack] = useState<PremiumCalendarEvent[][]>([]);
 
-  // Month-by-month school days override state
-  const [schoolDaysPerMonth, setSchoolDaysPerMonth] = useState<Record<number, number>>({
-    0: 0,   // Janeiro (Recesso/Férias)
-    1: 18,  // Fevereiro
-    2: 22,  // Março
-    3: 20,  // Abril
-    4: 21,  // Maio
-    5: 22,  // Junho
-    6: 12,  // Julho (Recesso)
-    7: 21,  // Agosto
-    8: 21,  // Setembro
-    9: 17,  // Outubro
-    10: 19, // Novembro
-    11: 14  // Dezembro
-  });
+  // Dias letivos ajustados à mão pela gestão (por mês). Mês sem ajuste usa o cálculo automático.
+  const [schoolDaysPerMonth, setSchoolDaysPerMonth] = useState<Record<number, number>>({});
 
   // Modals & Editor States
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
@@ -109,12 +116,12 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     category: 'evento_escolar',
     color: 'bg-emerald-500',
     description: '',
-    date: '2026-01-01',
-    endDate: '2026-01-01',
+    date: initialToday,
+    endDate: initialToday,
     startTime: '08:00',
     endTime: '09:30',
     isAllDay: true,
-    location: 'Pátio Central',
+    location: '',
     classId: '',
     teacherId: '',
     targetAudience: 'all'
@@ -179,19 +186,19 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     return calculateOfficialSchoolDays(dbLikeEvents, selectedYear);
   }, [premiumEvents, selectedYear]);
 
+  // ajuste da gestão vale mais que o cálculo automático
   const getSchoolDaysForMonth = (monthIdx: number) => {
-    if (calculatedSchoolDays.schoolDaysPerMonth[monthIdx] !== undefined) {
-      return calculatedSchoolDays.schoolDaysPerMonth[monthIdx];
-    }
-    if (schoolDaysPerMonth[monthIdx] !== undefined) {
-      return schoolDaysPerMonth[monthIdx];
-    }
-    return 20;
+    if (schoolDaysPerMonth[monthIdx] !== undefined) return schoolDaysPerMonth[monthIdx];
+    return calculatedSchoolDays.schoolDaysPerMonth[monthIdx] ?? 0;
   };
 
   const totalAnnualSchoolDays = useMemo(() => {
-    return calculatedSchoolDays.totalSchoolDays;
-  }, [calculatedSchoolDays]);
+    let total = 0;
+    for (let m = 0; m < 12; m++) {
+      total += schoolDaysPerMonth[m] !== undefined ? schoolDaysPerMonth[m] : calculatedSchoolDays.schoolDaysPerMonth[m] ?? 0;
+    }
+    return total;
+  }, [calculatedSchoolDays, schoolDaysPerMonth]);
 
   // Helper to dynamically obtain full-cell fill background class for any event category
   const getCategoryFillClass = (cat?: string): string => {
@@ -280,22 +287,17 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
   const mapDbToUI = (dbList: CalendarEventFromDb[]): PremiumCalendarEvent[] => {
     const result: PremiumCalendarEvent[] = [];
     for (const item of dbList) {
-      const startDate = item.start_date || '2026-01-01';
+      if (!item.start_date) continue;
+      const startDate = item.start_date;
       const endDate = item.end_date || startDate;
-      let category = item.event_type || item.category || 'evento_escolar';
-      let color = getEventColor({ category, color: item.color || undefined });
-
-      // Special institutional rule: February 16 is Recesso Escolar in gray (same as January)
-      if (startDate.endsWith('-02-16')) {
-        category = 'recesso_escolar';
-        color = 'bg-[#64748b]';
-      }
+      const category = item.event_type || item.category || 'evento_escolar';
+      const color = getEventColor({ category, color: item.color || undefined });
 
       if (startDate === endDate) {
         result.push({
           id: item.id,
           date: startDate,
-          title: startDate.endsWith('-02-16') ? 'Recesso Escolar (Carnaval)' : (item.title || 'Evento Escolar'),
+          title: item.title || 'Evento escolar',
           category,
           color,
           description: item.description || '',
@@ -309,7 +311,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
           result.push({
             id: item.id,
             date: startDate,
-            title: startDate.endsWith('-02-16') ? 'Recesso Escolar (Carnaval)' : (item.title || 'Evento Escolar'),
+            title: item.title || 'Evento escolar',
             category,
             color,
             description: item.description || '',
@@ -319,15 +321,14 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         } else {
           const current = new Date(s);
           let count = 0;
-          while (current <= e && count < 60) {
-            const dateStr = current.toISOString().split('T')[0];
-            const isFeb16 = dateStr.endsWith('-02-16');
+          while (current <= e && count < 120) {
+            const dateStr = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
             result.push({
               id: `${item.id}-${dateStr}`,
               date: dateStr,
-              title: isFeb16 ? 'Recesso Escolar (Carnaval)' : (item.title || 'Evento Escolar'),
-              category: isFeb16 ? 'recesso_escolar' : category,
-              color: isFeb16 ? 'bg-[#64748b]' : color,
+              title: item.title || 'Evento escolar',
+              category,
+              color,
               description: item.description || '',
               time: item.start_time ? item.start_time.substring(0, 5) : '08:00',
               location: item.location || '',
@@ -358,19 +359,23 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         fetchCalendarMetadata(selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined)
       ]);
 
-      if (metaRes.data) {
-        setMetadata(metaRes.data);
-        if (metaRes.data.schoolCalendar?.schoolDaysPerMonth) {
-          try {
-            const daysObj = typeof metaRes.data.schoolCalendar.schoolDaysPerMonth === 'string'
-              ? JSON.parse(metaRes.data.schoolCalendar.schoolDaysPerMonth)
-              : metaRes.data.schoolCalendar.schoolDaysPerMonth;
-            setSchoolDaysPerMonth(daysObj);
-          } catch (e) {
-            // ignore
-          }
-        }
+      if (metaRes.data) setMetadata(metaRes.data);
+
+      // dias letivos ajustados e publicação do ANO escolhido
+      const cal: any = (eventsRes as any).schoolCalendar || null;
+      setCalendarRecord(cal);
+      const overrides: Record<number, number> = {};
+      const rawDays = cal?.school_days_per_month;
+      try {
+        const obj = typeof rawDays === 'string' ? JSON.parse(rawDays) : rawDays || {};
+        Object.entries(obj).forEach(([k, v]) => {
+          const m = Number(k);
+          if (Number.isInteger(m) && m >= 0 && m <= 11 && Number.isFinite(Number(v))) overrides[m] = Number(v);
+        });
+      } catch {
+        /* sem ajustes */
       }
+      setSchoolDaysPerMonth(overrides);
 
       const dbMapped = eventsRes.data && eventsRes.data.length > 0 ? mapDbToUI(eventsRes.data) : [];
       const autoEvents = generateAutoCalendarEventsForYear(selectedYear);
@@ -379,11 +384,11 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       const { HolidayService } = await import('../../services/holidays.service');
       const nationalHolidays = await HolidayService.getHolidays(selectedYear);
       const holidayEvents: PremiumCalendarEvent[] = nationalHolidays.map((h, idx) => {
-        const isRecess = h.type === 'recesso' || h.date.endsWith('-02-16');
+        const isRecess = h.type === 'recesso';
         return {
           id: `hol-nat-${h.date}-${idx}`,
           date: h.date,
-          title: isRecess ? 'Recesso Escolar (Carnaval)' : h.name,
+          title: h.name,
           category: isRecess ? 'recesso_escolar' : 'feriado_nacional',
           color: isRecess ? 'bg-[#64748b]' : 'bg-red-600',
           description: isRecess ? 'Recesso Escolar Oficial' : `Feriado Nacional Oficial do Brasil: ${h.name}`
@@ -427,7 +432,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       }
 
       // Guarantee weekend recesses for selectedYear
-      if (selectedYear >= 2026) {
+      {
         const existingWeekendDates = new Set(
           mergedEvents
             .filter(e => e.category === 'recesso_fim_semana' || e.title === 'Recesso de Fim de Semana')
@@ -481,7 +486,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
 
     if (role === 'admin') {
       checkIsOrgStaff(selectedUnit).then((isStaff) => {
-        setIsManagerStaff(isStaff || true);
+        setIsManagerStaff(isStaff);
       });
     } else {
       setIsManagerStaff(false);
@@ -614,9 +619,9 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         title: label,
         category: selectedColor,
         color: colorClass,
-        description: 'Registrado via Pincel Inteligente de Gestão Escolar.',
+        description: '',
         time: '08:00',
-        location: 'Pátio Central'
+        location: ''
       };
 
       // Optimistic update: replace any existing event for this date with newEv
@@ -629,7 +634,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       const res = await createOrUpdateCalendarEvent({
         eventId: existingDbEv?.id,
         title: label,
-        description: 'Registrado via Pincel Inteligente de Gestão Escolar.',
+        description: '',
         startDate: dateString,
         endDate: dateString,
         eventType: selectedColor,
@@ -814,17 +819,6 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
   // Filter and sort events
   const filteredEvents = useMemo(() => {
     return premiumEvents
-      .map(ev => {
-        if (ev.date.endsWith('-02-16')) {
-          return {
-            ...ev,
-            category: 'recesso_escolar',
-            color: 'bg-[#64748b]',
-            title: ev.title.includes('Carnaval') ? 'Recesso Escolar (Carnaval)' : ev.title
-          };
-        }
-        return ev;
-      })
       .filter(ev => {
         if (categoryFilter !== 'todos' && ev.category !== categoryFilter) return false;
         if (searchQuery.trim()) {
@@ -896,15 +890,52 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
-      await loadSupabaseCalendarEvents();
+      const res = await saveSchoolCalendar({
+        organizationId: selectedUnit,
+        year: selectedYear,
+        daysPerMonth: schoolDaysPerMonth,
+        total: totalAnnualSchoolDays,
+        publish: true,
+      });
+      if (res.error || !res.data) {
+        setFeedbackMsg({ type: 'error', text: res.error || 'Não foi possível publicar o calendário.' });
+        return;
+      }
+      setCalendarRecord(res.data);
       setFeedbackMsg({
         type: 'success',
-        text: `Calendário ${selectedYear} salvo e publicado com sucesso! Sincronizado em tempo real com o Portal da Família.`
+        text: `Calendário ${selectedYear} publicado. Professores e famílias já veem os eventos e os ${totalAnnualSchoolDays} dias letivos.`
       });
     } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err?.message || 'Não foi possível publicar o calendário.' });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // grava o ajuste de dias letivos de um mês (ou volta ao cálculo automático)
+  const handleSaveMonthSchoolDays = async (monthIdx: number, value: number | null) => {
+    const next = { ...schoolDaysPerMonth };
+    if (value === null) delete next[monthIdx];
+    else next[monthIdx] = Math.max(0, Math.min(31, Math.round(value)));
+    let total = 0;
+    for (let m = 0; m < 12; m++) total += next[m] !== undefined ? next[m] : calculatedSchoolDays.schoolDaysPerMonth[m] ?? 0;
+
+    setIsSaving(true);
+    try {
+      const res = await saveSchoolCalendar({ organizationId: selectedUnit, year: selectedYear, daysPerMonth: next, total });
+      if (res.error || !res.data) {
+        setFeedbackMsg({ type: 'error', text: res.error || 'Não foi possível salvar os dias letivos.' });
+        return;
+      }
+      setSchoolDaysPerMonth(next);
+      setCalendarRecord(res.data);
+      setIsEditingSchoolDays(false);
       setFeedbackMsg({
-        type: 'error',
-        text: `Erro ao publicar calendário: ${err?.message || 'Erro desconhecido'}`
+        type: 'success',
+        text: value === null
+          ? `${getMonthName(monthIdx)} voltou ao cálculo automático (${calculatedSchoolDays.schoolDaysPerMonth[monthIdx] ?? 0} dias).`
+          : `Dias letivos de ${getMonthName(monthIdx)} salvos: ${next[monthIdx]}.`,
       });
     } finally {
       setIsSaving(false);
@@ -955,24 +986,50 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
               {totalAnnualSchoolDays} dias letivos
             </span>
 
-            {/* Ano Letivo Selector Integrado */}
-            <div className="flex items-center gap-1.5 bg-[var(--bg-card-alt)] border border-[var(--border)] px-3 py-1 rounded-full text-xs text-[var(--text-body)] font-mono font-bold">
-              <span className="text-[var(--text-muted)] text-[10px]">Ano Letivo:</span>
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                className="bg-transparent border-none text-[var(--accent)] font-bold outline-none cursor-pointer text-xs"
-              >
-                <option value={2025} className="bg-[var(--bg-card)] text-[var(--text-heading)]">2025</option>
-                <option value={2026} className="bg-[var(--bg-card)] text-[var(--text-heading)]">2026</option>
-                <option value={2027} className="bg-[var(--bg-card)] text-[var(--text-heading)]">2027</option>
-              </select>
+            {/* Ano letivo: qualquer ano */}
+            <div className="flex items-center gap-1 bg-[var(--bg-card-alt)] border border-[var(--border)] pl-3 pr-1 py-0.5 rounded-full text-xs text-[var(--text-body)] font-bold">
+              <span className="text-[var(--text-muted)] text-[11px] font-semibold">Ano letivo</span>
+              <button type="button" aria-label="Ano anterior" onClick={() => goToYear(selectedYear - 1)} className="p-1 rounded-full hover:bg-[var(--bg-card)] cursor-pointer">
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Ano letivo"
+                value={yearInput}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setYearInput(v);
+                  if (v.length === 4) goToYear(Number(v));
+                }}
+                onBlur={() => setYearInput(String(selectedYear))}
+                className="w-12 bg-transparent text-center text-[var(--accent)] font-bold outline-none tabular-nums"
+              />
+              <button type="button" aria-label="Próximo ano" onClick={() => goToYear(selectedYear + 1)} className="p-1 rounded-full hover:bg-[var(--bg-card)] cursor-pointer">
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              {selectedYear !== Number(todayBrasilia.slice(0, 4)) && (
+                <button type="button" onClick={() => goToYear(Number(todayBrasilia.slice(0, 4)))} className="ml-1 px-2 py-0.5 rounded-full text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--bg-card)] cursor-pointer">
+                  Ano atual
+                </button>
+              )}
             </div>
 
+            {calendarRecord?.published_at ? (
+              <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12px] font-semibold">
+                Publicado em {new Date(calendarRecord.published_at).toLocaleDateString('pt-BR')}
+                {calendarRecord.published_by_name ? ` por ${calendarRecord.published_by_name}` : ''}
+              </span>
+            ) : canEdit ? (
+              <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[12px] font-semibold">
+                {selectedYear} ainda não publicado
+              </span>
+            ) : null}
+
             {isLoadingRpc && (
-              <span className="flex items-center gap-1.5 text-[10px] text-amber-700 font-mono bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200">
+              <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] px-2.5 py-1">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Sincronizando...</span>
+                <span>Carregando…</span>
               </span>
             )}
           </div>
@@ -1052,7 +1109,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                       startTime: '08:00',
                       endTime: '09:30',
                       isAllDay: true,
-                      location: 'Pátio Central',
+                      location: '',
                       classId: '',
                       teacherId: '',
                       targetAudience: 'all'
@@ -1288,7 +1345,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                       }`}
                       title={canEdit ? 'Clique para editar os dias letivos deste mês' : 'Dias Letivos Oficiais'}
                     >
-                      {schoolDaysCount} Dias Letivos
+                      {schoolDaysCount} dias letivos{schoolDaysPerMonth[monthIdx] !== undefined ? ' ✎' : ''}
                     </div>
                   </div>
 
@@ -1649,7 +1706,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                           startTime: '08:00',
                           endTime: '09:30',
                           isAllDay: true,
-                          location: 'Pátio Central',
+                          location: '',
                           classId: '',
                           teacherId: '',
                           targetAudience: 'all'
@@ -1668,8 +1725,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
             <div className="p-4 bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl text-[11px] text-[var(--text-muted)] leading-relaxed font-light flex items-start gap-2.5">
               <Info className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
               <div>
-                <strong className="text-[var(--text-body)] block font-bold">Sincronização em Tempo Real (banco):</strong>
-                Eventos criados, editados ou removidos pelo Gestor atualizam instantaneamente os painéis dos Professores e Famílias sem necessidade de atualizar a página.
+                <strong className="text-[var(--text-body)] block font-bold">Atualiza sozinho</strong>
+                Eventos criados, editados ou removidos pela gestão aparecem na hora para professores e famílias, sem precisar recarregar a página.
               </div>
             </div>
           </div>
@@ -1950,7 +2007,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
               </div>
 
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed font-light">
-                Defina o cômputo oficial de dias letivos para este mês. Este valor atualizará o totalizador da matriz anual e nos diários de classe dos professores.
+                O sistema calcula sozinho os dias letivos pelos eventos do calendário ({calculatedSchoolDays.schoolDaysPerMonth[selectedMonth] ?? 0} neste mês). Se a escola tiver outro número oficial, digite aqui e salve: ele vale no total do ano para professores e famílias.
               </p>
 
               <div className="pt-3 flex justify-end gap-2 border-t border-[var(--border)]">
@@ -1961,19 +2018,24 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                 >
                   Cancelar
                 </button>
+                {schoolDaysPerMonth[selectedMonth] !== undefined && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleSaveMonthSchoolDays(selectedMonth, null)}
+                    className="mr-auto px-4 py-2 bg-[var(--bg-card)] hover:bg-[var(--bg-card-alt)] text-[var(--text-body)] font-bold rounded-xl text-xs border border-[var(--border)] disabled:opacity-50"
+                  >
+                    Usar o cálculo automático ({calculatedSchoolDays.schoolDaysPerMonth[selectedMonth] ?? 0})
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setSchoolDaysPerMonth(prev => ({
-                      ...prev,
-                      [selectedMonth]: editingSchoolDaysValue
-                    }));
-                    setIsEditingSchoolDays(false);
-                    setFeedbackMsg({ type: 'success', text: `Dias letivos de ${getMonthName(selectedMonth)} atualizados!` });
-                  }}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-lg"
+                  disabled={isSaving}
+                  onClick={() => handleSaveMonthSchoolDays(selectedMonth, editingSchoolDaysValue)}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-lg flex items-center gap-2 disabled:opacity-50"
                 >
-                  Atualizar Dias Letivos
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Salvar dias letivos
                 </button>
               </div>
             </div>
