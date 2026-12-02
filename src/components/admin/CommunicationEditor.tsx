@@ -470,6 +470,28 @@ export function CommunicationEditor() {
   }, []);
   const schoolName = headerConfig.schoolName;
 
+  // Quem assina os envios: a pessoa logada (nome e cargo do cadastro), nunca o nome de um modelo de exemplo
+  const [mySender, setMySender] = useState<{ name: string; role: string }>({ name: '', role: '' });
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const { data: auth } = await supabase.auth.getUser();
+      const u = auth?.user;
+      if (!u) return;
+      const { data: prof } = await supabase.from('profiles').select('*').eq('id', u.id).maybeSingle();
+      if (!alive) return;
+      setMySender({
+        name: String(prof?.full_name || prof?.name || u.user_metadata?.full_name || '').trim(),
+        role: String(prof?.job_title || '').trim(),
+      });
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const senderNameFor = (fallback: string) => mySender.name || fallback;
+  const senderRoleFor = (fallback: string) => mySender.role || fallback;
+
   useEffect(() => {
     if (activeTab === 'config' || editorSubTab === 'config') {
       loadAudience();
@@ -2264,8 +2286,8 @@ export function CommunicationEditor() {
             realStudents={realStudents}
             realClasses={realClasses}
             schoolName={schoolName}
-            senderName={docState.signatureName || 'Coordenação Escolar'}
-            senderRole={docState.signatureRole || 'Direção'}
+            senderName={senderNameFor('Coordenação Escolar')}
+            senderRole={senderRoleFor('Direção')}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
           />}
@@ -2279,8 +2301,8 @@ export function CommunicationEditor() {
             realStudents={realStudents}
             realClasses={realClasses}
             schoolName={schoolName}
-            senderName={docState.signatureName || 'Secretaria Escolar'}
-            senderRole={docState.signatureRole || 'Direção'}
+            senderName={senderNameFor('Secretaria Escolar')}
+            senderRole={senderRoleFor('Direção')}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
           />}
@@ -2294,8 +2316,8 @@ export function CommunicationEditor() {
             realStudents={realStudents}
             realClasses={realClasses}
             schoolName={schoolName}
-            senderName={docState.signatureName || 'Equipe Pedagógica'}
-            senderRole={docState.signatureRole || 'Coordenação'}
+            senderName={senderNameFor('Equipe Pedagógica')}
+            senderRole={senderRoleFor('Coordenação')}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
           />}
@@ -2309,8 +2331,8 @@ export function CommunicationEditor() {
             realStudents={realStudents}
             realClasses={realClasses}
             schoolName={schoolName}
-            senderName={docState.signatureName || 'Gestão Escolar'}
-            senderRole={docState.signatureRole || 'Direção'}
+            senderName={senderNameFor('Gestão Escolar')}
+            senderRole={senderRoleFor('Direção')}
             organizationId={audienceData?.organization_id}
             onSuccessPublished={reloadAudience}
           />}

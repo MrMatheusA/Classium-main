@@ -180,30 +180,7 @@ interface GuardianRow {
   profile_id?: string | null;
 }
 
-interface RecipientRow {
-  organization_id: string;
-  communication_id: string;
-  recipient_id: string;
-  recipient_type: string;
-  student_id: string | null;
-  guardian_id: string | null;
-  profile_id: string | null;
-  is_read: boolean;
-  is_signed: boolean;
-}
 
-function guardianFromJoin(raw: any): GuardianRow | null {
-  const g = Array.isArray(raw) ? raw[0] : raw;
-  if (!g?.id) return null;
-  return {
-    id: g.id,
-    name: g.full_name || g.name || '',
-    email: g.email || undefined,
-    phone: g.phone || undefined,
-    user_id: g.user_id || null,
-    profile_id: g.profile_id || null,
-  };
-}
 
 /** Turmas, estudantes e responsáveis da escola, com os vínculos reais (sem nomes ou telefones inventados) */
 export async function fetchCommunicationAudience(
@@ -441,88 +418,6 @@ export async function fetchOrganizationAnnouncements(
 }
 
 /** Monta a lista de quem recebe: um registro por responsável e estudante */
-async function buildRecipients(orgId: string, communicationId: string, params: PublishAnnouncementParams): Promise<RecipientRow[]> {
-  const mode = params.p_mode || 'all';
-  const rows: RecipientRow[] = [];
-  const seen = new Set<string>();
-
-  const push = (type: string, recipientId: string, opts: { studentId?: string | null; guardianId?: string | null; profileId?: string | null }) => {
-    const key = `${type}:${recipientId}:${opts.studentId || ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    rows.push({
-      organization_id: orgId,
-      communication_id: communicationId,
-      recipient_id: recipientId,
-      recipient_type: type,
-      student_id: opts.studentId || null,
-      guardian_id: opts.guardianId || null,
-      profile_id: opts.profileId || null,
-      is_read: false,
-      is_signed: false,
-    });
-  };
-
-  const wantsFamilies = !['staff', 'all_professionals'].includes(mode);
-  const wantsStaff = ['all', 'staff', 'all_professionals'].includes(mode);
-
-  if (wantsFamilies) {
-    if (mode === 'guardians' && params.p_guardian_ids?.length) {
-      const { data, error } = await supabase
-        .from('guardians')
-        .select('id, full_name, name, user_id, profile_id')
-        .in('id', params.p_guardian_ids.filter(isUuid));
-      if (error) throw new Error(friendlyDbError(error.message));
-      const studentId = isUuid(params.p_target_student_id) ? params.p_target_student_id : null;
-      (data || []).forEach((g: any) => push('guardian', g.id, { guardianId: g.id, profileId: g.profile_id || g.user_id, studentId }));
-    } else {
-      let studentIds: string[] | null = null;
-
-      if (mode === 'classes' && params.p_class_ids?.length) {
-        const { data, error } = await supabase
-          .from('students')
-          .select('id')
-          .eq('organization_id', orgId)
-          .in('class_id', params.p_class_ids.filter(isUuid));
-        if (error) throw new Error(friendlyDbError(error.message));
-        studentIds = (data || []).map((s: any) => s.id);
-      } else if (mode === 'students' && params.p_student_ids?.length) {
-        studentIds = params.p_student_ids.filter(isUuid);
-      }
-
-      let linkQuery = supabase
-        .from('student_responsible_links')
-        .select('student_id, guardian_id, guardians ( id, full_name, name, user_id, profile_id )')
-        .eq('organization_id', orgId);
-      if (studentIds) {
-        if (studentIds.length === 0) return rows;
-        linkQuery = linkQuery.in('student_id', studentIds);
-      }
-
-      const { data: links, error } = await linkQuery;
-      if (error) throw new Error(friendlyDbError(error.message));
-
-      (links || []).forEach((l: any) => {
-        const g = guardianFromJoin(l.guardians);
-        if (g) push('guardian', g.id, { guardianId: g.id, profileId: g.profile_id || g.user_id, studentId: l.student_id });
-      });
-    }
-  }
-
-  if (wantsStaff) {
-    const { data, error } = await supabase
-      .from('organization_members')
-      .select('user_id, role')
-      .eq('organization_id', orgId)
-      .eq('is_active', true);
-    if (error) throw new Error(friendlyDbError(error.message));
-    (data || [])
-      .filter((m: any) => m.user_id && !['familia', 'família', 'responsavel', 'responsável', 'guardian', 'family', 'aluno', 'student'].includes(String(m.role || '').toLowerCase()))
-      .forEach((m: any) => push('staff', m.user_id, { profileId: m.user_id }));
-  }
-
-  return rows;
-}
 
 /** Grava o comunicado e a lista de destinatários. Se a lista falhar, o comunicado é desfeito. */
 export async function publishOrganizationAnnouncement(
@@ -572,78 +467,70 @@ export async function publishOrganizationAnnouncement(
     const studentIds = (params.p_student_ids || []).filter(isUuid);
     const guardianIds = (params.p_guardian_ids || []).filter(isUuid);
 
-    const { data: inserted, error: insertErr } = await supabase
-      .from('communications')
-      .insert([{
+    // Grava o comunicado e a lista de quem recebe de uma vez só, numa função segura do banco.
+    // Se algo falhar, nada fica pela metade e a mensagem diz o motivo.
+    const row = {
+      title: params.p_title.trim(),
+      content: params.p_body.trim(),
+      category: typeCode === 'info' ? (params.p_category || 'info') : typeCode,
+      priority: params.p_priority || severity,
+      type_code: typeCode,
+      severity,
+      target_type: mode,
+      target_mode: mode,
+      target_ids: [...classIds, ...studentIds, ...guardianIds],
+      class_ids: classIds,
+      student_ids: studentIds,
+      guardian_ids: guardianIds,
+      requires_signature: requiresSignature,
+      requires_acknowledgment: requiresAck,
+      attachment_url: JSON.stringify(metadata),
+      metadata,
+      sender_name: params.p_sender_name || user?.user_metadata?.full_name || null,
+      sender_role: params.p_sender_role || null,
+      status,
+      scheduled_at: scheduledAt,
+      published_at: status === 'published' ? now : null,
+      sent_at: status === 'published' ? now : null,
+      expires_at: params.p_expires_at || null,
+    };
+
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('classium_publish_communication', {
+      p: {
         organization_id: orgId,
-        title: params.p_title.trim(),
-        content: params.p_body.trim(),
-        category: typeCode === 'info' ? (params.p_category || 'info') : typeCode,
-        priority: params.p_priority || severity,
-        type_code: typeCode,
-        severity,
-        target_type: mode,
-        target_mode: mode,
-        target_ids: [...classIds, ...studentIds, ...guardianIds],
+        row,
+        mode,
         class_ids: classIds,
         student_ids: studentIds,
         guardian_ids: guardianIds,
-        requires_signature: requiresSignature,
-        requires_acknowledgment: requiresAck,
-        attachment_url: JSON.stringify(metadata),
-        metadata,
-        sender_name: params.p_sender_name || user?.user_metadata?.full_name || null,
-        sender_role: params.p_sender_role || null,
-        status,
-        scheduled_at: scheduledAt,
-        published_at: status === 'published' ? now : null,
-        sent_at: status === 'published' ? now : null,
-        expires_at: params.p_expires_at || null,
-      }])
-      .select('id')
-      .single();
-
-    if (insertErr || !inserted) {
-      return { data: null, error: friendlyDbError(insertErr?.message, 'Não foi possível gravar o comunicado.') };
-    }
-
-    const communicationId = inserted.id;
-    const rollback = async () => { await supabase.from('communications').delete().eq('id', communicationId); };
-
-    let recipients: RecipientRow[];
-    try {
-      recipients = await buildRecipients(orgId, communicationId, params);
-    } catch (err: any) {
-      await rollback();
-      return { data: null, error: err?.message || 'Não foi possível montar a lista de destinatários.' };
-    }
-
-    for (let i = 0; i < recipients.length; i += 500) {
-      const { error: recErr } = await supabase.from('communication_recipients').insert(recipients.slice(i, i + 500));
-      if (recErr) {
-        await rollback();
-        return { data: null, error: friendlyDbError(recErr.message, 'Não foi possível registrar os destinatários. O comunicado não foi enviado.') };
-      }
-    }
-
-    if (params.p_attachments?.length) {
-      const { error: attErr } = await supabase.from('communication_attachments').insert(
-        params.p_attachments.map(att => ({
-          organization_id: orgId,
-          communication_id: communicationId,
+        target_student_id: isUuid(params.p_target_student_id) ? params.p_target_student_id : null,
+        attachments: (params.p_attachments || []).map(att => ({
           file_name: att.file_name,
           file_url: att.file_url,
           file_type: att.file_type || att.mime_type || null,
-          file_size: att.file_size || null,
-        }))
-      );
-      if (attErr) console.warn('[CommunicationRpcService] Anexos não registrados à parte:', attErr.message);
+          file_size: att.file_size != null ? String(att.file_size) : null,
+        })),
+      },
+    });
+
+    if (rpcErr) {
+      console.error('[CommunicationRpcService] publicar:', rpcErr);
+      const m = (rpcErr.message || '').toLowerCase();
+      if (m.includes('classium_publish_communication') || m.includes('could not find the function')) {
+        return { data: null, error: 'O sistema da escola precisa de uma atualização para enviar comunicados. Avise o suporte.' };
+      }
+      return { data: null, error: friendlyDbError(rpcErr.message, 'Não foi possível publicar o comunicado. Tente de novo.') };
+    }
+    if (!rpcRes?.success) {
+      if (rpcRes?.detail) console.error('[CommunicationRpcService] publicar:', rpcRes.step, rpcRes.detail);
+      return { data: null, error: rpcRes?.error || 'Não foi possível publicar o comunicado. Tente de novo.' };
     }
 
-    await supabase.from('communications').update({ recipients_count: recipients.length }).eq('id', communicationId);
-
-    const withApp = recipients.filter(r => r.profile_id).length;
-    const withoutApp = recipients.length - withApp;
+    const communicationId: string = rpcRes.id;
+    const total = Number(rpcRes.recipients || 0);
+    const withApp = Number(rpcRes.with_app || 0);
+    const withoutApp = Math.max(total - withApp, 0);
+    const recipients = { length: total };
 
     let message: string;
     if (recipients.length === 0) {

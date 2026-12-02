@@ -14,7 +14,6 @@ import { EducaCarreiraEBeneficios } from './carreira/EducaCarreiraEBeneficios';
 import { StudentDossierModal } from './professor/StudentDossierModal';
 import { ClassroomStudentActionModal } from './professor/ClassroomStudentActionModal';
 import { TeacherSettingsTab } from './professor/TeacherSettingsTab';
-import { EE_ABA, EscolaEscutaAba, EscolaEscutaAtalhos, MuralDestaque, moduloDaAba, type Modulo } from './escolaEscuta';
 import { Alert, Avatar, Badge, BrandHero, Button, Card, CardHeader, EmptyState, Field, Modal, Page, PageSkeleton, Toggle, inputCls, EASE, cx } from './ui/kit';
 import {
   AlertCircle,
@@ -133,14 +132,6 @@ export function ProfessorDashboard() {
   // a lista de turmas do turno para substituição vem da coordenação (ainda não há fonte de dados)
   const [shiftClasses] = useState<ShiftClass[]>([]);
 
-  // Escola Escuta (Mural, Agenda Diária, Participa): são abas do menu (src/navigation/portalNav.ts)
-  const moduloEE = moduloDaAba(activeTab);
-  const [recadoEE, setRecadoEE] = useState<string | null>(null);
-  const abrirEE = (m: Modulo) => setActiveTab(EE_ABA[m] as any);
-  useEffect(() => {
-    if (activeTab !== 'ee-mural') setRecadoEE(null);
-  }, [activeTab]);
-
   const handleLogout = useCallback(() => {
     if (typeof logout === 'function') logout();
     else supabase.auth.signOut();
@@ -149,46 +140,36 @@ export function ProfessorDashboard() {
   /* ---------------- carregamento das turmas e alunos ---------------- */
   const fetchTeacherData = useCallback(async () => {
     try {
-      const orgId: string = profile?.organization_id || profile?.school_id || '';
-      const userId: string = profile?.user_id || profile?.id || '';
-      const userEmail: string = profile?.email || '';
+      // 1. turmas em que o professor foi vinculado (em Turmas ou em Funcionários, no painel da gestão).
+      //    O banco reconhece o professor pela conta ou pelo e-mail do cadastro em Funcionários.
+      const { data: myRows, error: myErr } = await supabase.rpc('classium_my_teacher_classes');
+      if (myErr) console.error('[ProfessorDashboard] turmas do professor:', myErr.message);
+      const myClasses: Record<string, any>[] = (Array.isArray(myRows) ? myRows : []).map((r: Record<string, any>) => ({
+        ...r,
+        id: r.class_id,
+      }));
+      const myClassIds = myClasses.map((c) => c.id as string);
 
-      // 1. registro do professor
-      let teacher: Record<string, any> | null = null;
-      if (profile) {
-        const filters = [`profile_id.eq.${profile.id}`, userId && `user_id.eq.${userId}`, userEmail && `email.eq.${userEmail}`].filter(Boolean).join(',');
-        const { data } = await supabase.from('teachers').select('*').or(filters).maybeSingle();
-        teacher = data ?? null;
-        setTeacherRecord(teacher);
+      // dados do professor (matéria), se houver cadastro antigo
+      if (profile && !teacherRecord) {
+        const userId: string = profile?.user_id || profile?.id || '';
+        const { data } = await supabase.from('teachers').select('*').or(`profile_id.eq.${profile.id},user_id.eq.${userId}`).limit(1).maybeSingle();
+        if (data) setTeacherRecord(data);
       }
+      const teacher: Record<string, any> | null = teacherRecord;
 
-      // 2. turmas ligadas ao professor
-      let teacherClassIds: string[] = [];
-      if (teacher?.id) {
-        const { data } = await supabase.from('class_teachers').select('class_id').eq('teacher_id', teacher.id);
-        teacherClassIds = (data ?? []).map((r: { class_id: string }) => r.class_id).filter(Boolean);
-      }
-
-      let classQuery = supabase.from('classes').select('*');
-      if (orgId) classQuery = classQuery.eq('organization_id', orgId);
-      const { data: dbClasses } = await classQuery;
-
-      const isAdmin = profile?.role === 'admin' || profile?.role === 'admin_master';
-      const myClasses = (dbClasses ?? []).filter((c: Record<string, any>) =>
-        teacher?.id ? teacherClassIds.includes(c.id) || c.teacher_id === teacher.id : isAdmin,
-      );
-
-      // 3. alunos, vínculos de turma, carteiras e conduta
-      let studentsQuery = supabase
-        .from('students')
-        .select('id, name, full_name, ra, registration_code, registration_number, photo_url, avatar_url, class_id, conduct_points, attendance_rate, status, organization_id')
-        .order('name', { ascending: true });
-      if (orgId) studentsQuery = studentsQuery.eq('organization_id', orgId);
-
+      // 2. alunos das turmas, carteiras e conduta
+      const noClasses = myClassIds.length === 0;
       const [{ data: dbStudents }, { data: classLinks }, { data: seatRows }, { data: scoreRows }] = await Promise.all([
-        studentsQuery,
-        supabase.from('class_students').select('class_id, student_id, seat_number, status'),
-        supabase.from('seat_assignments').select('*'),
+        noClasses
+          ? Promise.resolve({ data: [] as any[] })
+          : supabase
+              .from('students')
+              .select('*')
+              .in('class_id', myClassIds)
+              .order('name', { ascending: true }),
+        noClasses ? Promise.resolve({ data: [] as any[] }) : supabase.from('class_students').select('class_id, student_id, seat_number, status').in('class_id', myClassIds),
+        noClasses ? Promise.resolve({ data: [] as any[] }) : supabase.from('seat_assignments').select('*').in('class_id', myClassIds),
         supabase.from('student_conduct_quarterly_scores').select('student_id, current_balance').eq('year', new Date().getFullYear()),
       ]);
 
@@ -205,8 +186,11 @@ export function ProfessorDashboard() {
 
       myClasses.forEach((c: Record<string, any>, index: number) => {
         const classId: string = c.id;
+        const inactive = ['transferido', 'transferida', 'inativo', 'inativa', 'evadido', 'cancelado'];
         const inClass = (dbStudents ?? []).filter(
-          (s: Record<string, any>) => s.class_id === classId || (classLinks ?? []).some((l: Record<string, any>) => l.class_id === classId && l.student_id === s.id),
+          (s: Record<string, any>) =>
+            !inactive.includes(String(s.status || '').toLowerCase()) &&
+            (s.class_id === classId || (classLinks ?? []).some((l: Record<string, any>) => l.class_id === classId && l.student_id === s.id)),
         );
 
         const roster: ClassroomStudent[] = inClass.map((s: Record<string, any>) => {
@@ -254,9 +238,9 @@ export function ProfessorDashboard() {
           subject_name: subject,
           studentsCount: roster.length,
           students_count: roster.length,
-          is_main: index === 0,
-          isMain: index === 0,
-          isReference: index === 0,
+          is_main: !!c.is_reference,
+          isMain: !!c.is_reference,
+          isReference: !!c.is_reference,
           students: roster,
         };
       });
@@ -595,29 +579,6 @@ export function ProfessorDashboard() {
       {showTeacherHero && hasClasses && <ClassPicker classes={classesInfo} selected={substitutionMode ? '' : selectedClass} onPick={pickClass} />}
 
       <motion.div key={activeTab as string} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: EASE }} className="min-h-[420px]">
-        {moduloEE && (
-          <EscolaEscutaAba
-            portal="docente"
-            embutido
-            recadoInicialId={recadoEE}
-            organizationId={profile?.organization_id || profile?.school_id || undefined}
-          />
-        )}
-
-        {activeTab === 'dashboard' && (
-          <div className="mb-6 space-y-4">
-            <MuralDestaque
-              portal="docente"
-              organizationId={profile?.organization_id || profile?.school_id || undefined}
-              onAbrir={(id) => {
-                setRecadoEE(id);
-                abrirEE('mural');
-              }}
-            />
-            <EscolaEscutaAtalhos portal="docente" onAbrir={abrirEE} />
-          </div>
-        )}
-
         {activeTab === 'dashboard' && (
           <DashboardTab
             teacherName={profile?.name || currentTeacher.name}
