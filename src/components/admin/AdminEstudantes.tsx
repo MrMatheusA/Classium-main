@@ -82,6 +82,8 @@ export interface StudentItem {
   // Pedagogical & Inclusion
   aee?: boolean;
   laudo?: boolean;
+  wheelchair?: boolean;
+  disability_type?: string | null;
 
   // Health & Dietary
   dietary_info?: string;
@@ -180,6 +182,8 @@ export function AdminEstudantes() {
     shift: '',
     aee: false,
     laudo: false,
+    wheelchair: false,
+    disability_type: '',
     dietary_info: '',
     medical_notes: '',
     address_cep: '',
@@ -217,7 +221,16 @@ export function AdminEstudantes() {
     try {
       const res = await studentsService.getStudents(activeOrgId);
       if (res.items && Array.isArray(res.items)) {
-        const unique = deduplicateStudents(res.items);
+        let unique = deduplicateStudents(res.items);
+        // cadeirante e tipo de deficiência vêm direto do cadastro oficial
+        const { data: incl } = await supabase.rpc('classium_students_inclusion', { p_org: activeOrgId });
+        if (incl && (incl as any).success && Array.isArray((incl as any).items)) {
+          const map = new Map<string, any>((incl as any).items.map((r: any) => [r.student_id, r]));
+          unique = unique.map((st: any) => {
+            const r = map.get(st.id || st.student_id);
+            return r ? { ...st, wheelchair: !!r.wheelchair, disability_type: r.disability_type || null } : st;
+          });
+        }
         setItems(unique);
         setTotal(unique.length);
         setCanManage(res.canManage);
@@ -354,6 +367,8 @@ export function AdminEstudantes() {
       shift: (mainClass.shift as any) || student.shift || '',
       aee: !!student.aee,
       laudo: !!student.laudo,
+      wheelchair: !!student.wheelchair,
+      disability_type: student.disability_type || '',
       dietary_info: student.dietary_info || student.dietary_restrictions || '',
       medical_notes: student.medical_notes || student.allergies || '',
       address_cep: student.address_cep || student.cep || '',
@@ -514,7 +529,7 @@ export function AdminEstudantes() {
         status: editForm.status,
         aee: editForm.aee,
         laudo: editForm.laudo,
-        has_special_needs: editForm.aee || editForm.laudo,
+        has_special_needs: editForm.aee || editForm.laudo || editForm.wheelchair || !!editForm.disability_type.trim(),
         dietary_info: editForm.dietary_info.trim(),
         medical_notes: editForm.medical_notes.trim(),
         address_cep: editForm.address_cep,
@@ -533,6 +548,18 @@ export function AdminEstudantes() {
       });
       if (!res.success) {
         setEditError(res.error || 'Não foi possível salvar o cadastro.');
+        return;
+      }
+
+      // Inclusão: cadeirante e tipo de deficiência (aparecem no Mapa da Sala do professor)
+      const { data: incl, error: inclErr } = await supabase.rpc('classium_set_student_inclusion', {
+        p_student: editForm.id,
+        p_wheelchair: editForm.wheelchair,
+        p_disability_type: editForm.disability_type.trim() || null,
+      });
+      if (inclErr || (incl && (incl as any).success === false)) {
+        setEditError(`Os dados foram salvos, mas a parte de inclusão não: ${(incl as any)?.error || 'tente de novo em instantes.'}`);
+        await loadStudents();
         return;
       }
 
@@ -1347,6 +1374,20 @@ export function AdminEstudantes() {
                       {selectedStudent.laudo ? 'Sim (Possui Laudo)' : 'Não'}
                     </span>
                   </div>
+                  <div>
+                    <span className="text-[12px] text-[var(--text-muted)] font-medium block">Cadeirante</span>
+                    <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold mt-1 ${
+                      selectedStudent.wheelchair ? 'bg-sky-50 text-sky-700 border border-sky-200' : 'bg-[var(--bg-card-alt)] text-[var(--text-muted)]'
+                    }`}>
+                      {selectedStudent.wheelchair ? 'Sim' : 'Não'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[12px] text-[var(--text-muted)] font-medium block">Tipo de deficiência</span>
+                    <span className="text-[var(--text-body)] mt-1 block font-medium">
+                      {selectedStudent.disability_type || 'Não informado'}
+                    </span>
+                  </div>
                   <div className="col-span-2">
                     <span className="text-[12px] text-[var(--text-muted)] font-medium block">Restrições Alimentares</span>
                     <p className="text-[var(--text-body)] mt-1 bg-[var(--bg-card)] p-2.5 rounded-xl border border-[var(--border)]">
@@ -1670,6 +1711,41 @@ export function AdminEstudantes() {
                     <label htmlFor="edit_laudo" className="text-xs text-[var(--text-body)] font-bold cursor-pointer">
                       Laudo Médico Emitido
                     </label>
+                  </div>
+
+                  <div className="flex items-center gap-2 bg-[var(--bg-card-alt)] p-3 rounded-xl border border-[var(--border)]">
+                    <input
+                      type="checkbox"
+                      id="edit_wheelchair"
+                      checked={editForm.wheelchair}
+                      onChange={(e) => setEditForm({ ...editForm, wheelchair: e.target.checked })}
+                      className="w-4 h-4 rounded text-[var(--accent)] bg-[var(--bg-card)] border-[var(--border)] cursor-pointer"
+                    />
+                    <label htmlFor="edit_wheelchair" className="text-xs text-[var(--text-body)] font-bold cursor-pointer">
+                      Cadeirante
+                    </label>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="edit_disability" className="text-[12px] text-[var(--text-muted)] font-medium">Tipo de deficiência</label>
+                    <input
+                      id="edit_disability"
+                      list="classium-disability-types"
+                      value={editForm.disability_type}
+                      onChange={(e) => setEditForm({ ...editForm, disability_type: e.target.value })}
+                      className="w-full bg-[var(--bg-card-alt)] border border-[var(--border)] rounded-xl px-3 py-2.5 text-xs text-[var(--text-heading)] outline-none focus:border-[var(--accent)]"
+                      placeholder="Deixe em branco se não houver"
+                    />
+                    <datalist id="classium-disability-types">
+                      <option value="Física" />
+                      <option value="Visual" />
+                      <option value="Auditiva" />
+                      <option value="Intelectual" />
+                      <option value="Múltipla" />
+                      <option value="Transtorno do Espectro Autista (TEA)" />
+                      <option value="TDAH" />
+                      <option value="Altas habilidades / superdotação" />
+                    </datalist>
                   </div>
                 </div>
 

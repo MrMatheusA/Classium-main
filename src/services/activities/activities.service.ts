@@ -1,5 +1,6 @@
 import { supabase } from '../../lib/supabase';
 import { StudioDocument, HeaderData } from '../../components/studio/EducaStudioTypes';
+import { resolveOrgId, isUuid } from '../tenant';
 
 export interface ActivityRecord {
   id: string;
@@ -154,12 +155,15 @@ export class ActivitiesService {
     try {
       const now = new Date().toISOString();
       const validId = ensureUUID(activity.id);
+      // escola certa: a informada ou a da pessoa logada (nunca uma escola de exemplo)
+      const orgId = isUuid(activity.organization_id || '') ? activity.organization_id! : await resolveOrgId(activity.organization_id || undefined);
+      if (!orgId) return { success: false, error: 'Não foi possível identificar a escola. Saia e entre de novo no sistema.' };
       
       const payload: ActivityRecord = {
         id: validId,
-        organization_id: activity.organization_id || '11111111-1111-1111-1111-111111111111',
+        organization_id: orgId,
         school_id: activity.school_id,
-        teacher_id: activity.teacher_id || 'prof-carlos',
+        teacher_id: activity.teacher_id || activity.user_id,
         user_id: activity.user_id,
         class_id: activity.class_id,
         discipline_id: activity.discipline_id,

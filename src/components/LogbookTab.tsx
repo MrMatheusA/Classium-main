@@ -238,6 +238,7 @@ export function LogbookTab({
   const [selectedPositives, setSelectedPositives] = useState<Record<string, boolean>>({});
   const [notifyFamily, setNotifyFamily] = useState<boolean>(true);
   const [alertPedagogical, setAlertPedagogical] = useState<boolean>(true);
+  const [notifyWhatsApp, setNotifyWhatsApp] = useState<boolean>(false);
 
   useEffect(() => {
     if (!toast) return;
@@ -344,10 +345,27 @@ export function LogbookTab({
       setStudentsList((prev) => prev.map((s) => (s.id === selectedStudent.id ? { ...s, points: savedPoints } : s)));
       onStudentPointsUpdate?.(selectedStudent.id, savedPoints);
 
+      let waText = '';
+      if (notifyWhatsApp) {
+        const wa = await conductRoutineRadarService.sendOccurrenceWhatsApp({
+          studentId: selectedStudent.id,
+          studentName: selectedStudent.name,
+          isPositive,
+          severity,
+          items: descriptions,
+          note: detailedDescription.trim() || undefined,
+          deduction: isPositive ? 0 : deduction,
+          balance: savedPoints,
+          base: MAX_POINTS,
+          recordedBy: teacherName || undefined,
+        });
+        waText = ` ${wa.message}`;
+      }
       setToast({
-        text: isPositive
-          ? `Elogio registrado para ${selectedStudent.name}.${notifyFamily ? ' A família foi avisada.' : ''}`
-          : `Registrado para ${selectedStudent.name}: −${fmtPts(deduction)} ponto(s). Agora com ${fmtPts(savedPoints)}.${notifyFamily ? ' A família foi avisada.' : ''}`,
+        text:
+          (isPositive
+            ? `Elogio registrado para ${selectedStudent.name}.${notifyFamily ? ' A família foi avisada no portal.' : ''}`
+            : `Registrado para ${selectedStudent.name}: −${fmtPts(deduction)} ponto(s). Agora com ${fmtPts(savedPoints)}.${notifyFamily ? ' A família foi avisada no portal.' : ''}`) + waText,
         type: 'success',
       });
       setSelectedNegatives({});
@@ -598,8 +616,9 @@ export function LogbookTab({
                       />
                     )}
                   </Field>
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-3 sm:grid-cols-3">
                     <ToggleRow label="Avisar a família" hint="Aparece no Portal da Família" checked={notifyFamily} onChange={setNotifyFamily} />
+                    <ToggleRow label="WhatsApp da família" hint="Envia também no celular dos responsáveis" checked={notifyWhatsApp} onChange={setNotifyWhatsApp} />
                     <ToggleRow label="Enviar à coordenação" hint="Entra no radar pedagógico" checked={alertPedagogical} onChange={setAlertPedagogical} />
                   </div>
                   {formError && <Alert tone="danger">{formError}</Alert>}

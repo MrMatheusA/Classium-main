@@ -14,10 +14,16 @@ import { EducaCarreiraEBeneficios } from './carreira/EducaCarreiraEBeneficios';
 import { StudentDossierModal } from './professor/StudentDossierModal';
 import { ClassroomStudentActionModal } from './professor/ClassroomStudentActionModal';
 import { TeacherSettingsTab } from './professor/TeacherSettingsTab';
+import { conductRoutineRadarService } from '../services/conductRoutineRadarService';
+import * as EscolaEscuta from './escolaEscuta';
 import { Alert, Avatar, Badge, BrandHero, Button, Card, CardHeader, EmptyState, Field, Modal, Page, PageSkeleton, Toggle, inputCls, EASE, cx } from './ui/kit';
 import {
+  Accessibility,
   AlertCircle,
   BookOpen,
+  FileHeart,
+  HeartHandshake,
+  Save,
   DoorOpen,
   FileText,
   GraduationCap,
@@ -82,16 +88,35 @@ interface ShiftClass {
 type Substitution = { classId: string; className: string; room: string; shift: string } | null;
 
 const SEATS = 36; // 6 fileiras de 6 carteiras
-const MAX_CONDUCT = 20;
 
-const OCC_TYPES: { value: string; label: string; points: number }[] = [
-  { value: 'pedagogica', label: 'Anotação pedagógica', points: 0 },
-  { value: 'elogio', label: 'Elogio', points: 0 },
-  { value: 'saude', label: 'Atendimento de saúde', points: 0 },
-  { value: 'leve', label: 'Falta leve (−0,5)', points: 0.5 },
-  { value: 'media', label: 'Falta média (−1,0)', points: 1 },
-  { value: 'gravissima', label: 'Falta gravíssima (−2,0)', points: 2 },
+interface ConductCfg {
+  base: number;
+  leve: number;
+  media: number;
+  gravissima: number;
+}
+const DEFAULT_CFG: ConductCfg = { base: 20, leve: 0.5, media: 1, gravissima: 2 };
+const fmtPts = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+const occTypes = (cfg: ConductCfg) => [
+  { value: 'leve', label: `Advertência leve (−${fmtPts(cfg.leve)})`, points: cfg.leve },
+  { value: 'media', label: `Advertência média (−${fmtPts(cfg.media)})`, points: cfg.media },
+  { value: 'gravissima', label: `Advertência gravíssima (−${fmtPts(cfg.gravissima)})`, points: cfg.gravissima },
+  { value: 'elogio', label: 'Elogio (não muda os pontos)', points: 0 },
 ];
+const currentQuarter = () => {
+  const m = new Date().getMonth() + 1;
+  return m <= 4 ? 1 : m <= 8 ? 2 : 3;
+};
+
+/** marcações de inclusão vindas do cadastro do estudante (gestão) */
+interface Inclusion {
+  laudo: boolean;
+  aee: boolean;
+  special_needs: boolean;
+  wheelchair: boolean;
+  disability_type: string | null;
+  notes: string | null;
+}
 
 /** "7º A" → "7º A · Fundamental II" (só quando dá para saber a série) */
 function classLabel(raw: string) {
@@ -124,6 +149,15 @@ export function ProfessorDashboard() {
   const [classSeatingMaps, setClassSeatingMaps] = useState<Record<string, Record<number, string>>>({});
   const [classSupervisedMaps, setClassSupervisedMaps] = useState<Record<string, Record<number, boolean>>>({});
   const [counts, setCounts] = useState({ lessons: 0, students: 0, diarios: 0, events: 0, announcements: 0, unreadNotifications: 0 });
+  const [cfg, setCfg] = useState<ConductCfg>(DEFAULT_CFG);
+  const MAX_CONDUCT = cfg.base;
+  const OCC_TYPES = useMemo(() => occTypes(cfg), [cfg]);
+  const [inclusionMap, setInclusionMap] = useState<Record<string, Inclusion>>({});
+  const [seatDirty, setSeatDirty] = useState<Record<string, boolean>>({});
+  const seatDirtyRef = React.useRef<Record<string, boolean>>({});
+  seatDirtyRef.current = seatDirty;
+  const [seatSaving, setSeatSaving] = useState(false);
+  const [seatMsg, setSeatMsg] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
 
   const [selectedClass, setSelectedClass] = useState('');
   const [substitutionMode, setSubstitutionMode] = useState<Substitution>(null);
@@ -160,7 +194,7 @@ export function ProfessorDashboard() {
 
       // 2. alunos das turmas, carteiras e conduta
       const noClasses = myClassIds.length === 0;
-      const [{ data: dbStudents }, { data: classLinks }, { data: seatRows }, { data: scoreRows }] = await Promise.all([
+      const [{ data: dbStudents }, { data: classLinks }, seatingRes, occRes, cfgRes] = await Promise.all([
         noClasses
           ? Promise.resolve({ data: [] as any[] })
           : supabase
@@ -168,15 +202,36 @@ export function ProfessorDashboard() {
               .select('*')
               .in('class_id', myClassIds)
               .order('name', { ascending: true }),
-        noClasses ? Promise.resolve({ data: [] as any[] }) : supabase.from('class_students').select('class_id, student_id, seat_number, status').in('class_id', myClassIds),
-        noClasses ? Promise.resolve({ data: [] as any[] }) : supabase.from('seat_assignments').select('*').in('class_id', myClassIds),
-        supabase.from('student_conduct_quarterly_scores').select('student_id, current_balance').eq('year', new Date().getFullYear()),
+        noClasses ? Promise.resolve({ data: [] as any[] }) : supabase.from('class_students').select('class_id, student_id, status').in('class_id', myClassIds),
+        Promise.all(myClassIds.map((id) => supabase.rpc('classium_class_seating', { p_class_id: id }))),
+        Promise.all(myClassIds.map((id) => supabase.rpc('classium_class_occurrences', { p_class_id: id, p_limit: 1000 }))),
+        noClasses ? Promise.resolve({ data: null }) : supabase.rpc('classium_conduct_settings_for_class', { p_class_id: myClassIds[0] }),
       ]);
 
-      const scores: Record<string, number> = {};
-      (scoreRows ?? []).forEach((r: { student_id: string; current_balance: number }) => {
-        if (r.student_id && typeof r.current_balance === 'number') scores[r.student_id] = r.current_balance;
+      // pontuação da escola (gestão) e pontos perdidos no trimestre atual
+      const c = (cfgRes as any)?.data?.success ? (cfgRes as any).data.settings : null;
+      const base = c ? Number(c.base_points) || 20 : 20;
+      if (c) setCfg({ base, leve: Number(c.leve) || 0, media: Number(c.media) || 0, gravissima: Number(c.gravissima) || 0 });
+      const q = currentQuarter();
+      const y = new Date().getFullYear();
+      const lost: Record<string, number> = {};
+      (occRes as any[]).forEach((r) => {
+        (r?.data?.success ? r.data.items || [] : []).forEach((o: any) => {
+          if (o.is_positive || Number(o.quarter) !== q || Number(o.year) !== y) return;
+          lost[o.student_id] = (lost[o.student_id] || 0) + Number(o.points_deducted || 0);
+        });
       });
+      const scores: Record<string, number> = {};
+      Object.entries(lost).forEach(([id, l]) => (scores[id] = Math.max(0, base - l)));
+
+      const seatRows: any[] = [];
+      const incl: Record<string, Inclusion> = {};
+      (seatingRes as any[]).forEach((r, i) => {
+        if (!r?.data?.success) return;
+        (r.data.seats || []).forEach((st: any) => seatRows.push({ class_id: myClassIds[i], seat_number: Number(st.seat), student_id: st.student_id, is_supervised: !!st.supervised }));
+        (r.data.inclusion || []).forEach((it: any) => (incl[it.student_id] = it));
+      });
+      setInclusionMap(incl);
 
       const nextClasses: Record<string, ClassInfo> = {};
       const nextStudents: Record<string, ClassroomStudent[]> = {};
@@ -196,10 +251,6 @@ export function ProfessorDashboard() {
         const roster: ClassroomStudent[] = inClass.map((s: Record<string, any>) => {
           const id: string = s.id;
           const ra: string = s.ra || s.registration_code || s.registration_number || '';
-          const seat = (classLinks ?? []).find((l: Record<string, any>) => l.class_id === classId && l.student_id === id);
-          if (seat?.seat_number) {
-            nextSeats[classId] = { ...(nextSeats[classId] || {}), [seat.seat_number]: id };
-          }
           return {
             id,
             student_id: id,
@@ -209,13 +260,13 @@ export function ProfessorDashboard() {
             registrationNumber: ra,
             photoUrl: s.photo_url || s.avatar_url || '',
             attendance: 'P',
-            points: scores[id] ?? (typeof s.conduct_points === 'number' ? s.conduct_points : MAX_CONDUCT),
+            points: scores[id] ?? base,
             attendanceRate: s.attendance_rate != null ? `${s.attendance_rate}%` : undefined,
             status: s.status || 'ativo',
           };
         });
 
-        (seatRows ?? [])
+        seatRows
           .filter((r: Record<string, any>) => r.class_id === classId)
           .forEach((r: Record<string, any>) => {
             if (r.student_id) nextSeats[classId] = { ...(nextSeats[classId] || {}), [r.seat_number]: r.student_id };
@@ -247,8 +298,18 @@ export function ProfessorDashboard() {
 
       setClassesInfo(nextClasses);
       setClassStudentsMap(nextStudents);
-      setClassSeatingMaps(nextSeats);
-      setClassSupervisedMaps(nextSupervised);
+      // turmas com mudanças ainda não salvas no mapa mantêm o que está na tela
+      const dirty = seatDirtyRef.current;
+      setClassSeatingMaps((prev) => {
+        const out = { ...nextSeats };
+        Object.keys(dirty).forEach((id) => dirty[id] && prev[id] && (out[id] = prev[id]));
+        return out;
+      });
+      setClassSupervisedMaps((prev) => {
+        const out = { ...nextSupervised };
+        Object.keys(dirty).forEach((id) => dirty[id] && prev[id] && (out[id] = prev[id]));
+        return out;
+      });
       setSelectedClass((prev) => (prev && nextClasses[prev] ? prev : Object.keys(nextClasses)[0] || ''));
       setCounts((prev) => ({ ...prev, students: totalStudents, diarios: Object.keys(nextClasses).length }));
     } catch (err) {
@@ -263,7 +324,7 @@ export function ProfessorDashboard() {
     fetchTeacherData();
     // atualiza sozinho quando turmas, alunos ou carteiras mudam
     const channel = supabase.channel('portal-docente');
-    ['classes', 'class_teachers', 'class_students', 'students', 'seat_assignments', 'occurrences'].forEach((table) =>
+    ['classes', 'class_teachers', 'class_students', 'students', 'occurrences'].forEach((table) =>
       channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => fetchTeacherData()),
     );
     channel.subscribe();
@@ -354,7 +415,12 @@ export function ProfessorDashboard() {
 
   const seatOf = (studentId: string) => Object.keys(seatingMap).find((k) => seatingMap[Number(k)] === studentId);
 
-  const handleSeatPlacement = async (desk: number, studentId?: string) => {
+  const markDirty = () => {
+    setSeatDirty((prev) => ({ ...prev, [activeClassId]: true }));
+    setSeatMsg(null);
+  };
+
+  const handleSeatPlacement = (desk: number, studentId?: string) => {
     const target = studentId || selectedStudentForSeat;
     if (!target) return;
     setSeatingMap((prev) => {
@@ -368,30 +434,10 @@ export function ProfessorDashboard() {
     setSelectedStudentForSeat(null);
     setDraggingStudentId(null);
     setActiveProfileStudentId(target);
-
-    const { error } = await supabase.rpc('assign_or_move_student_seat', {
-      p_class_id: activeClassId,
-      p_student_id: target,
-      p_seat_number: desk,
-      p_is_supervised: Boolean(supervisedMap[desk]),
-    });
-    if (error) {
-      await supabase.from('seat_assignments').upsert(
-        {
-          class_id: activeClassId,
-          student_id: target,
-          seat_number: desk,
-          row_index: Math.floor((desk - 1) / 6) + 1,
-          col_index: ((desk - 1) % 6) + 1,
-          is_supervised: Boolean(supervisedMap[desk]),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'class_id,seat_number' },
-      );
-    }
+    markDirty();
   };
 
-  const handleClearSeat = async (desk: number) => {
+  const handleClearSeat = (desk: number) => {
     setSeatingMap((prev) => {
       const next = { ...prev };
       delete next[desk];
@@ -402,54 +448,71 @@ export function ProfessorDashboard() {
       delete next[desk];
       return { ...prev, [activeClassId]: next };
     });
-    const { error } = await supabase.rpc('clear_seat_assignment', { p_class_id: activeClassId, p_seat_number: desk });
-    if (error) {
-      await supabase
-        .from('seat_assignments')
-        .update({ student_id: null, is_supervised: false, updated_at: new Date().toISOString() })
-        .eq('class_id', activeClassId)
-        .eq('seat_number', desk);
-    }
+    markDirty();
   };
 
-  const handleToggleSupervision = async (desk: number) => {
+  const handleToggleSupervision = (desk: number) => {
     const next = !supervisedMap[desk];
     setClassSupervisedMaps((prev) => ({ ...prev, [activeClassId]: { ...(prev[activeClassId] || {}), [desk]: next } }));
-    const { error } = await supabase.rpc('toggle_seat_supervision', { p_class_id: activeClassId, p_seat_number: desk });
-    if (error) {
-      await supabase
-        .from('seat_assignments')
-        .update({ is_supervised: next, updated_at: new Date().toISOString() })
-        .eq('class_id', activeClassId)
-        .eq('seat_number', desk);
-    }
+    markDirty();
   };
 
-  const handleAutoAssignSeats = async () => {
+  const handleAutoAssignSeats = () => {
     const map: Record<number, string> = {};
     studentsList.slice(0, SEATS).forEach((s, i) => {
       map[i + 1] = s.id;
     });
     setSeatingMap(() => map);
-    await Promise.all(
-      Object.entries(map).map(([desk, id]) =>
-        supabase.rpc('assign_or_move_student_seat', {
-          p_class_id: activeClassId,
-          p_student_id: id,
-          p_seat_number: Number(desk),
-          p_is_supervised: Boolean(supervisedMap[Number(desk)]),
-        }),
-      ),
-    );
+    markDirty();
   };
 
-  const handleClearAllSeats = async () => {
+  const handleClearAllSeats = () => {
     setSeatingMap(() => ({}));
     setClassSupervisedMaps((prev) => ({ ...prev, [activeClassId]: {} }));
-    await supabase
-      .from('seat_assignments')
-      .update({ student_id: null, is_supervised: false, updated_at: new Date().toISOString() })
-      .eq('class_id', activeClassId);
+    markDirty();
+  };
+
+  /** grava o mapa inteiro da turma (só mostra "salvo" depois de gravado) */
+  const handleSaveSeating = async () => {
+    if (!activeClassId) return;
+    setSeatSaving(true);
+    setSeatMsg(null);
+    const desks = new Set<number>([...Object.keys(seatingMap), ...Object.keys(supervisedMap)].map(Number));
+    const seats = [...desks].map((d) => ({ seat: d, student_id: seatingMap[d] || null, supervised: Boolean(supervisedMap[d]) }));
+    const { data, error } = await supabase.rpc('classium_save_class_seating', { p_class_id: activeClassId, p_seats: seats });
+    setSeatSaving(false);
+    if (error || !data?.success) {
+      const m = (error?.message || '').toLowerCase();
+      setSeatMsg({ tone: 'danger', text: m.includes('could not find the function') ? 'O sistema da escola precisa de uma atualização para salvar o mapa. Avise a coordenação.' : data?.error || 'Não foi possível salvar o mapa. Tente de novo.' });
+      return;
+    }
+    setSeatDirty((prev) => ({ ...prev, [activeClassId]: false }));
+    setSeatMsg({ tone: 'success', text: `Mapa salvo: ${data.saved} carteira(s).` });
+  };
+
+  const inclusionOf = (studentId?: string | null) => (studentId ? inclusionMap[studentId] : undefined);
+  const InclusionIcons = ({ id, size = 'h-3.5 w-3.5' }: { id: string; size?: string }) => {
+    const inc = inclusionOf(id);
+    if (!inc) return null;
+    return (
+      <span className="inline-flex shrink-0 items-center gap-0.5">
+        {inc.wheelchair && (
+          <span title="Cadeirante" aria-label="Cadeirante" className="rounded bg-[#E0EAFF] p-0.5 text-[#1D4ED8]">
+            <Accessibility className={size} />
+          </span>
+        )}
+        {inc.laudo && (
+          <span title={inc.notes ? `Laudo médico: ${inc.notes}` : 'Possui laudo médico'} aria-label="Possui laudo" className="rounded bg-[#FDECEC] p-0.5 text-[#B42318]">
+            <FileHeart className={size} />
+          </span>
+        )}
+        {(inc.aee || inc.special_needs || inc.disability_type) && !inc.wheelchair && (
+          <span title={inc.disability_type ? `Deficiência: ${inc.disability_type}` : 'Atendimento especializado (AEE)'} aria-label="Deficiência ou AEE" className="rounded bg-[#F1E8FF] p-0.5 text-[#6D28D9]">
+            <HeartHandshake className={size} />
+          </span>
+        )}
+      </span>
+    );
   };
 
   /* ---------------- modais ---------------- */
@@ -457,19 +520,19 @@ export function ProfessorDashboard() {
   const [roomAction, setRoomAction] = useState<{ student: ClassroomStudent; seat: number | null } | null>(null);
 
   const [occStudent, setOccStudent] = useState<ClassroomStudent | null>(null);
-  const [occType, setOccType] = useState('pedagogica');
+  const [occType, setOccType] = useState('leve');
   const [occDesc, setOccDesc] = useState('');
-  const [occPoints, setOccPoints] = useState(0);
   const [occNotify, setOccNotify] = useState(true);
+  const [occWhatsApp, setOccWhatsApp] = useState(false);
   const [occSaving, setOccSaving] = useState(false);
   const [occMessage, setOccMessage] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
 
   const openOccurrence = (s: ClassroomStudent) => {
     setOccStudent(s);
-    setOccType('pedagogica');
+    setOccType('leve');
     setOccDesc('');
-    setOccPoints(0);
     setOccNotify(true);
+    setOccWhatsApp(false);
     setOccMessage(null);
   };
 
@@ -479,34 +542,49 @@ export function ProfessorDashboard() {
     if (!occDesc.trim()) return setOccMessage({ tone: 'danger', text: 'Descreva o que aconteceu.' });
 
     setOccSaving(true);
-    const { error } = await supabase.from('occurrences').insert({
-      student_id: occStudent.id,
-      class_id: activeClassId,
-      teacher_id: currentTeacher.id,
-      occurrence_type: occType,
+    const t = OCC_TYPES.find((x) => x.value === occType) || OCC_TYPES[0];
+    const isPositive = occType === 'elogio';
+    const severity = occType === 'gravissima' ? 'Gravíssima' : occType === 'media' ? 'Média' : occType === 'elogio' ? 'Elogio' : 'Leve';
+    const res = await conductRoutineRadarService.recordOccurrence({
+      studentId: occStudent.id,
+      classId: activeClassId,
+      teacherId: currentTeacher.id,
+      recordType: occType as 'leve' | 'media' | 'gravissima' | 'elogio',
+      title: isPositive ? 'Elogio' : `Advertência ${severity.toLowerCase()}`,
       description: occDesc.trim(),
-      points_deducted: occPoints,
-      is_positive: occType === 'elogio',
-      responsible_notified: occNotify,
-      occurrence_date: new Date().toISOString().split('T')[0],
-      status: 'resolved',
+      recordedByName: profile?.name || currentTeacher.name,
+      points: isPositive ? 0 : t.points,
+      items: [],
+      notifyFamily: occNotify,
+      alertPedagogical: occType === 'gravissima',
     });
-    setOccSaving(false);
-
-    if (error) {
-      setOccMessage({ tone: 'danger', text: 'Não foi possível registrar agora. Tente novamente.' });
+    if (!res.success) {
+      setOccSaving(false);
+      setOccMessage({ tone: 'danger', text: res.error || 'Não foi possível registrar agora. Nada foi descontado; tente de novo.' });
       return;
     }
+    const newPoints = typeof res.newBalance === 'number' ? res.newBalance : Math.max(0, occStudent.points - t.points);
+    setStudentsList((prev) => prev.map((s) => (s.id === occStudent.id ? { ...s, points: newPoints } : s)));
 
-    setStudentsList((prev) =>
-      prev.map((s) =>
-        s.id === occStudent.id
-          ? { ...s, points: Number(Math.min(MAX_CONDUCT, Math.max(0, s.points - occPoints + (occType === 'elogio' ? 0.5 : 0))).toFixed(1)) }
-          : s,
-      ),
-    );
-    setOccMessage({ tone: 'success', text: occNotify ? 'Ocorrência registrada e família avisada.' : 'Ocorrência registrada.' });
-    setTimeout(() => setOccStudent(null), 1200);
+    let wa = '';
+    if (occWhatsApp) {
+      const r = await conductRoutineRadarService.sendOccurrenceWhatsApp({
+        studentId: occStudent.id,
+        studentName: occStudent.name,
+        isPositive,
+        severity,
+        items: [],
+        note: occDesc.trim(),
+        deduction: isPositive ? 0 : t.points,
+        balance: newPoints,
+        base: MAX_CONDUCT,
+        recordedBy: profile?.name || currentTeacher.name,
+      });
+      wa = ` ${r.message}`;
+    }
+    setOccSaving(false);
+    setOccMessage({ tone: 'success', text: (occNotify ? 'Registrado e família avisada no portal.' : 'Registrado.') + wa });
+    setTimeout(() => setOccStudent(null), 1800);
   };
 
   /* ---------------- tela ---------------- */
@@ -639,11 +717,14 @@ export function ProfessorDashboard() {
                           <div className="flex min-w-0 items-center gap-3">
                             <Avatar name={s.name} src={s.photoUrl} size={44} />
                             <div className="min-w-0">
-                              <p className="truncate text-[15px] font-semibold text-[var(--text-heading)]">{s.name}</p>
+                              <p className="flex items-center gap-1.5 truncate text-[15px] font-semibold text-[var(--text-heading)]">
+                                <span className="truncate">{s.name}</span>
+                                <InclusionIcons id={s.id} />
+                              </p>
                               {s.ra && <p className="truncate text-[12px] text-[var(--text-muted)]">Matrícula {s.ra}</p>}
                             </div>
                           </div>
-                          <Badge tone={s.points >= 16 ? 'success' : s.points >= 10 ? 'warning' : 'danger'}>{s.points.toFixed(1)} pts</Badge>
+                          <Badge tone={s.points >= MAX_CONDUCT * 0.75 ? 'success' : s.points >= MAX_CONDUCT * 0.5 ? 'warning' : 'danger'}>{fmtPts(s.points)} pts</Badge>
                         </div>
                         <div className="flex items-center justify-between rounded-2xl bg-[var(--bg-card-alt)] px-3.5 py-2.5 text-[13px]">
                           <span className="text-[var(--text-muted)]">Lugar na sala</span>
@@ -696,17 +777,30 @@ export function ProfessorDashboard() {
                   title="Mapa da sala"
                   subtitle="Arraste um aluno até a carteira, ou toque nele e depois na carteira."
                   action={
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button size="sm" variant="secondary" icon={Layers} onClick={handleAutoAssignSeats} disabled={!studentsList.length}>
                         Distribuir
                       </Button>
                       <Button size="sm" variant="ghost" icon={Trash2} onClick={handleClearAllSeats}>
                         Limpar
                       </Button>
+                      <Button size="sm" icon={Save} loading={seatSaving} disabled={!seatDirty[activeClassId]} onClick={handleSaveSeating}>
+                        Salvar mapa
+                      </Button>
                     </div>
                   }
                 />
 
+                {seatDirty[activeClassId] && !seatMsg && (
+                  <div className="mb-4">
+                    <Alert tone="warning">Há mudanças no mapa que ainda não foram salvas. Clique em "Salvar mapa" para não perder.</Alert>
+                  </div>
+                )}
+                {seatMsg && (
+                  <div className="mb-4">
+                    <Alert tone={seatMsg.tone}>{seatMsg.text}</Alert>
+                  </div>
+                )}
                 <div className="mb-5 space-y-3">
                   <div className="mx-auto max-w-xl rounded-2xl border border-[var(--border)] bg-[var(--bg-card-alt)] py-2.5 text-center text-[12px] font-semibold uppercase tracking-[0.2em] text-[var(--text-muted)]">
                     Quadro
@@ -772,9 +866,12 @@ export function ProfessorDashboard() {
                           {supervised && <Shield className="h-3 w-3 text-[#A15C07]" aria-label="Atenção próxima" />}
                         </span>
                         {s ? (
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <Avatar name={s.name} src={s.photoUrl} size={22} />
-                            <span className="truncate text-[11px] font-semibold text-[var(--text-heading)] sm:text-[12px]">{s.name.split(/\s+/)[0]}</span>
+                          <span className="flex min-w-0 flex-col gap-0.5">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <Avatar name={s.name} src={s.photoUrl} size={22} />
+                              <span className="truncate text-[11px] font-semibold text-[var(--text-heading)] sm:text-[12px]">{s.name.split(/\s+/)[0]}</span>
+                            </span>
+                            <InclusionIcons id={s.id} size="h-3 w-3" />
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-[var(--text-muted)] group-hover:text-[var(--accent)]">
@@ -822,6 +919,15 @@ export function ProfessorDashboard() {
                   <span className="flex items-center gap-2">
                     <span className="h-3.5 w-3.5 rounded-md border-2 border-[#E5A50A]" /> Atenção próxima
                   </span>
+                  <span className="flex items-center gap-1.5">
+                    <Accessibility className="h-3.5 w-3.5 text-[#1D4ED8]" /> Cadeirante
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <FileHeart className="h-3.5 w-3.5 text-[#B42318]" /> Laudo médico
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <HeartHandshake className="h-3.5 w-3.5 text-[#6D28D9]" /> Deficiência / AEE
+                  </span>
                 </div>
               </Card>
 
@@ -857,6 +963,7 @@ export function ProfessorDashboard() {
                           >
                             <Avatar name={s.name} src={s.photoUrl} size={32} />
                             <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[var(--text-heading)]">{s.name}</span>
+                            <InclusionIcons id={s.id} />
                             {seat ? <Badge tone="success">{seat.padStart(2, '0')}</Badge> : <Badge tone="warning">Sem lugar</Badge>}
                           </button>
                         </li>
@@ -879,7 +986,7 @@ export function ProfessorDashboard() {
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-semibold text-[var(--text-heading)]">{activeDetailStudent.name}</p>
                         <p className="text-[13px] text-[var(--text-muted)]">
-                          Conduta {activeDetailStudent.points.toFixed(1)} de {MAX_CONDUCT}
+                          Conduta {fmtPts(activeDetailStudent.points)} de {fmtPts(MAX_CONDUCT)}
                           {seatOf(activeDetailStudent.id) && ` · carteira ${seatOf(activeDetailStudent.id)?.padStart(2, '0')}`}
                         </p>
                       </div>
@@ -937,6 +1044,11 @@ export function ProfessorDashboard() {
           <EducaCarreiraEBeneficios teacherName={profile?.name || currentTeacher.name} teacherSubject={currentTeacher.subject} onLogout={handleLogout} />
         )}
 
+        {/* Escola Escuta no Portal Docente (antes ficavam em branco: a tela não tinha estas abas) */}
+        {(activeTab as string) === 'ee-mural' && <EscolaEscutaDocente aba="mural" />}
+        {(activeTab as string) === 'ee-diario' && <EscolaEscutaDocente aba="diario" />}
+        {(activeTab as string) === 'ee-participa' && <EscolaEscutaDocente aba="participa" />}
+
         {activeTab === 'studio' && (
           <EducaStudio
             teacherId={currentTeacher.id}
@@ -966,7 +1078,7 @@ export function ProfessorDashboard() {
         open={!!occStudent}
         onClose={() => setOccStudent(null)}
         title={occStudent?.name ?? ''}
-        subtitle={occStudent ? `Nova ocorrência · conduta atual ${occStudent.points.toFixed(1)} de ${MAX_CONDUCT}` : undefined}
+        subtitle={occStudent ? `Nova ocorrência · conduta atual ${fmtPts(occStudent.points)} de ${fmtPts(MAX_CONDUCT)}` : undefined}
         icon={occStudent ? <Avatar name={occStudent.name} src={occStudent.photoUrl} size={44} /> : undefined}
         footer={
           <>
@@ -994,10 +1106,7 @@ export function ProfessorDashboard() {
                 <select
                   id={id}
                   value={occType}
-                  onChange={(e) => {
-                    setOccType(e.target.value);
-                    setOccPoints(OCC_TYPES.find((t) => t.value === e.target.value)?.points ?? 0);
-                  }}
+                  onChange={(e) => setOccType(e.target.value)}
                   className={inputCls}
                 >
                   {OCC_TYPES.map((t) => (
@@ -1008,20 +1117,13 @@ export function ProfessorDashboard() {
                 </select>
               )}
             </Field>
-            <Field label="Pontos descontados">
-              {(id) => (
-                <input
-                  id={id}
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  max="5"
-                  value={occPoints}
-                  onChange={(e) => setOccPoints(Math.max(0, Math.min(5, parseFloat(e.target.value) || 0)))}
-                  className={inputCls}
-                />
-              )}
-            </Field>
+            <div className="rounded-2xl bg-[var(--bg-card-alt)] px-4 py-3">
+              <p className="text-[12px] text-[var(--text-muted)]">Pontos depois do registro</p>
+              <p className="font-serif text-[22px] font-semibold tabular-nums text-[var(--text-heading)]">
+                {occStudent ? fmtPts(Math.max(0, occStudent.points - (OCC_TYPES.find((t) => t.value === occType)?.points ?? 0))) : '—'}
+                <span className="ml-1 text-[13px] font-normal text-[var(--text-muted)]">de {fmtPts(MAX_CONDUCT)}</span>
+              </p>
+            </div>
           </div>
           <Field label="O que aconteceu" required>
             {(id) => (
@@ -1031,6 +1133,13 @@ export function ProfessorDashboard() {
           <div className="flex items-center justify-between gap-4 rounded-2xl bg-[var(--bg-card-alt)] px-4 py-3">
             <span className="text-[14px] text-[var(--text-heading)]">Avisar a família agora</span>
             <Toggle checked={occNotify} onChange={setOccNotify} label="Avisar a família agora" />
+          </div>
+          <div className="flex items-center justify-between gap-4 rounded-2xl bg-[var(--bg-card-alt)] px-4 py-3">
+            <span>
+              <span className="block text-[14px] text-[var(--text-heading)]">Enviar também pelo WhatsApp</span>
+              <span className="block text-[12px] text-[var(--text-muted)]">Mensagem no celular dos responsáveis</span>
+            </span>
+            <Toggle checked={occWhatsApp} onChange={setOccWhatsApp} label="Enviar também pelo WhatsApp" />
           </div>
         </form>
       </Modal>
@@ -1140,5 +1249,28 @@ function ClassPicker({ classes, selected, onPick }: { classes: Record<string, Cl
         })}
       </div>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Escola Escuta (Mural de Recados, Agenda Diária, Participa) — docente */
+/* ------------------------------------------------------------------ */
+const EE: Record<string, any> = EscolaEscuta as any;
+
+function EscolaEscutaDocente({ aba }: { aba: 'mural' | 'diario' | 'participa' }) {
+  // mesmo módulo usado pela gestão e pela família, na visão do professor
+  if (aba === 'mural' && EE.MuralPortal) return <EE.MuralPortal portal="docente" />;
+  if (aba === 'participa' && EE.ParticipaPortal) return <EE.ParticipaPortal portal="docente" />;
+  if (aba === 'diario') {
+    const Diario = EE.AgendaDiariaDocente || EE.AgendaDiariaProfessor || EE.DiarioDocente || EE.AgendaDiariaPortal;
+    if (Diario) return <Diario portal="docente" />;
+  }
+  if (EE.EscolaEscutaAba) return <EE.EscolaEscutaAba portal="docente" aba={aba} />;
+  return (
+    <EmptyState
+      icon={AlertCircle}
+      title="Esta área ainda não está disponível"
+      text="Atualize a página. Se continuar assim, avise a coordenação."
+    />
   );
 }

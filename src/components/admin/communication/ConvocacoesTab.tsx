@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, CheckCircle2, Clock, HelpCircle, MapPin, Send } from 'lucide-react';
 import { AudienceStudent, AudienceClass, publishOrganizationAnnouncement } from '../../../services/communicationRpcService';
 import { Alert, Button, Card, CardHeader, Field, Modal, cx, inputCls } from '../../ui/kit';
@@ -18,6 +18,9 @@ import {
   type SendStatus,
   type TargetType,
 } from './ComposerParts';
+import { textoParaWhatsApp } from '../../../services/whatsapp/clarixzapService';
+import { enviarWhatsAppMassa, planejarWhatsApp } from '../../../services/whatsapp/whatsappEmMassa';
+import { ConfirmacaoGrandeEscala, WhatsAppOpcao } from './WhatsAppMassa';
 
 export interface ConvocationModel {
   id: string;
@@ -192,6 +195,13 @@ export function ConvocacoesTab({
   const reach = useReach(students, audience);
   const reachText = reachLabel(reach.count, audience, ['família', 'famílias']);
 
+
+  // WhatsApp (ClarixZap): opcional, começa desmarcado
+  const [viaWhatsApp, setViaWhatsApp] = useState(false);
+  const [escalaOk, setEscalaOk] = useState(false);
+  const plano = useMemo(() => planejarWhatsApp(students, audience as any, classes), [students, audience, classes]);
+  const bloqueadoEscala = viaWhatsApp && plano.escalonado && !escalaOk;
+
   const targetLabelFor = (a: AudienceState) => {
     if (a.targetType === 'student') return a.selectedStudent?.name || TARGET_PLACEHOLDER;
     if (a.targetType === 'class') {
@@ -227,6 +237,7 @@ export function ConvocacoesTab({
     if (!subject.trim() || !agenda.trim() || !eventDate) return setFormError('Preencha o assunto, a data e a pauta.');
     if (agenda.includes(TARGET_PLACEHOLDER)) return setFormError('A pauta ainda tem [estudante]. Escolha o estudante ou edite o texto.');
     setFormError(null);
+    setEscalaOk(false);
     setShowConfirmModal(true);
   };
 
@@ -270,7 +281,20 @@ export function ConvocacoesTab({
         setStatus({ tone: 'danger', text: String(res.error) });
       } else {
         setShowConfirmModal(false);
-        setStatus({ tone: 'success', text: `Convocação enviada para ${reachText}. As famílias confirmam presença pelo Portal da Família.` });
+        const okText = `Convocação enviada para ${reachText}. As famílias confirmam presença pelo Portal da Família.`;
+        if (viaWhatsApp && plano.total > 0) {
+          setStatus({ tone: 'info', text: `${okText} Enviando WhatsApp…` });
+          const wa = await enviarWhatsAppMassa({
+            plano,
+            texto: textoParaWhatsApp({ titulo: `📅 ${subject.trim()}`, corpo: `Quando: ${formatISODate(eventDate)}${eventTime ? ` às ${eventTime}` : ''}${eventLocation ? `\nOnde: ${eventLocation}` : ''}\n\n${agenda.trim()}\n\nConfirme presença pelo Portal da Família.`, assinatura: [senderName, senderRole].filter(Boolean).join(' · '), escola: schoolName }),
+            origem: 'convocacao',
+            organizationId,
+            announcementId: res?.data?.announcement_id || res?.announcement_id || null,
+          });
+          if (mounted.current) setStatus({ tone: wa.ok ? 'success' : 'danger', text: `${okText} ${wa.texto}` });
+        } else {
+          setStatus({ tone: 'success', text: viaWhatsApp ? `${okText} WhatsApp não enviado: nenhum responsável com celular cadastrado.` : okText });
+        }
         onSuccessPublished?.();
       }
     } catch (err: any) {
@@ -319,6 +343,8 @@ export function ConvocacoesTab({
             title="2. Quem é convocado?"
             allText="Vai para todas as famílias da escola."
           />
+
+          <WhatsAppOpcao checked={viaWhatsApp} onChange={setViaWhatsApp} plano={plano} hasAudience={reach.canSend} />
         </div>
 
         <Card className="lg:col-span-7">
@@ -414,7 +440,7 @@ export function ConvocacoesTab({
             <Button variant="secondary" disabled={isSubmitting} onClick={() => setShowConfirmModal(false)}>
               Voltar e editar
             </Button>
-            <ToneButton tone={TONE} icon={isSubmitting ? Clock : Send} loading={isSubmitting} onClick={handleConfirmSend}>
+            <ToneButton tone={TONE} icon={isSubmitting ? Clock : Send} loading={isSubmitting} disabled={bloqueadoEscala} onClick={handleConfirmSend}>
               {isSubmitting ? 'Enviando…' : 'Enviar agora'}
             </ToneButton>
           </>
@@ -429,6 +455,12 @@ export function ConvocacoesTab({
             <dt className="text-[var(--text-muted)]">Assunto</dt>
             <dd className="mt-0.5 font-semibold text-[var(--text-heading)]">{subject}</dd>
           </div>
+          <Row label="WhatsApp">{viaWhatsApp ? (plano.total ? `${plano.total} ${plano.total === 1 ? 'número' : 'números'}` : 'Ninguém com celular') : 'Não enviar'}</Row>
+          {viaWhatsApp && (
+            <div className="pt-1">
+              <ConfirmacaoGrandeEscala plano={plano} confirmado={escalaOk} onConfirmado={setEscalaOk} />
+            </div>
+          )}
         </dl>
       </Modal>
     </div>

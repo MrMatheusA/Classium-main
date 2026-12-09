@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  MessageCircle,
   Pencil,
   Plus,
   Printer,
@@ -30,6 +31,7 @@ import {
 } from '../../services/schedule/teacherSubstitutionsService';
 import { Alert, Badge, Button, Card, EmptyState, Field, Modal, Skeleton, cx, inputCls } from '../ui/kit';
 import { ConfirmModal, Segmented } from '../ui/ModuleParts';
+import { enviarWhatsApp, formatarTelefoneBR, normalizarTelefoneBR } from '../../services/whatsapp/clarixzapService';
 
 /**
  * Pedagógico › Substituição de professores
@@ -677,6 +679,7 @@ function BoardsView({
   const [editing, setEditing] = useState<SubstitutionBoardRow | 'new' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<SubstitutionBoardRow | null>(null);
   const [busyAction, setBusyAction] = useState(false);
+  const [whatsBoard, setWhatsBoard] = useState<SubstitutionBoardRow | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -833,6 +836,11 @@ function BoardsView({
                   <Button size="sm" variant="secondary" icon={Printer} onClick={() => printBoard(b)}>
                     Imprimir
                   </Button>
+                  {b.status === 'confirmada' && (
+                    <Button size="sm" variant="secondary" icon={MessageCircle} onClick={() => setWhatsBoard(b)}>
+                      WhatsApp
+                    </Button>
+                  )}
                   {b.status !== 'cancelada' && (
                     <Button size="sm" variant="ghost" icon={X} disabled={busyAction} onClick={() => doAction(b, 'cancelada')}>
                       Cancelar
@@ -867,9 +875,13 @@ function BoardsView({
               tone: 'success',
             });
             load();
+            // confirmado: oferece mandar o quadro no WhatsApp de cada substituto
+            if (b.status === 'confirmada') setWhatsBoard(b);
           }}
         />
       )}
+
+      <SubstitutionWhatsAppModal board={whatsBoard} orgId={orgId} onClose={() => setWhatsBoard(null)} onToast={onToast} />
 
       <ConfirmModal
         open={!!confirmDelete}
@@ -1258,3 +1270,188 @@ function BoardEditor({
 }
 
 export default TeacherSubstitutionsTab;
+
+
+/* ------------------------------------------------------------------ */
+/* Quadro no WhatsApp de cada professor substituto                     */
+/* ------------------------------------------------------------------ */
+
+interface SubContact {
+  staff_id: string;
+  nome: string | null;
+  telefone: string | null;
+  aulas: { period: string; start?: string | null; end?: string | null; class_name?: string | null }[];
+}
+
+function SubstitutionWhatsAppModal({
+  board,
+  orgId,
+  onClose,
+  onToast,
+}: {
+  board: SubstitutionBoardRow | null;
+  orgId: string;
+  onClose: () => void;
+  onToast: (t: { text: string; tone: 'success' | 'danger' | 'info' }) => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [school, setSchool] = useState('');
+  const [info, setInfo] = useState<{ absent_name: string; subject?: string | null; board_date: string; shift_key: string; notes?: string | null } | null>(null);
+  const [contacts, setContacts] = useState<SubContact[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  useEffect(() => {
+    if (!board) return;
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    setResult({});
+    supabase.rpc('classium_substitution_board_contacts', { p_board: board.id }).then(({ data, error: err }) => {
+      if (!alive) return;
+      setLoading(false);
+      if (err || !data?.success) {
+        setError(data?.error || 'Não foi possível carregar os contatos dos substitutos.');
+        return;
+      }
+      setSchool(data.school || '');
+      setInfo(data.board);
+      const list: SubContact[] = data.substitutes || [];
+      setContacts(list);
+      setSelected(new Set(list.filter((c) => normalizarTelefoneBR(c.telefone)).map((c) => c.staff_id)));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [board]);
+
+  const dateBR = (d?: string) => {
+    if (!d) return '';
+    const [y, m, day] = d.slice(0, 10).split('-');
+    return `${day}/${m}/${y}`;
+  };
+
+  const textFor = (c: SubContact) =>
+    [
+      school ? `*${school}*` : '',
+      `🔁 *Quadro de substituição · ${dateBR(info?.board_date)}*`,
+      `Olá, ${(c.nome || 'professor(a)').split(' ')[0]}! Você vai cobrir as aulas de ${info?.absent_name || 'um colega'}${info?.subject ? ` (${info.subject})` : ''}.`,
+      info?.shift_key ? `Turno: ${info.shift_key}` : '',
+      c.aulas.map((a) => `• ${a.period}º horário${a.start ? ` · ${a.start}${a.end ? `–${a.end}` : ''}` : ''} · ${a.class_name || ''}`).join('\n'),
+      info?.notes ? `Observação: ${info.notes}` : '',
+      'O quadro completo está no Portal Docente.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+  const send = async () => {
+    const list = contacts.filter((c) => selected.has(c.staff_id) && normalizarTelefoneBR(c.telefone));
+    if (!list.length) return;
+    setSending(true);
+    const out: Record<string, { ok: boolean; text: string }> = {};
+    for (const c of list) {
+      const tel = normalizarTelefoneBR(c.telefone)!;
+      const r = await enviarWhatsApp({
+        texto: textFor(c),
+        destinatarios: [{ telefone: tel, nome: c.nome }],
+        origem: 'manual',
+        organizationId: orgId,
+      });
+      if (r.error) out[c.staff_id] = { ok: false, text: r.error };
+      else if (r.data && (r.data.enviados > 0 || r.data.na_fila > 0) && r.data.falhas === 0)
+        out[c.staff_id] = { ok: true, text: r.data.enviados > 0 ? 'Enviado' : 'Na fila' };
+      else out[c.staff_id] = { ok: false, text: 'Não aceito. Confira o número.' };
+      setResult({ ...out });
+    }
+    setSending(false);
+    const ok = Object.values(out).filter((x) => x.ok).length;
+    onToast({
+      text: ok === list.length ? `Quadro enviado no WhatsApp de ${ok} professor(es).` : `WhatsApp: ${ok} de ${list.length} enviados. Veja os que falharam.`,
+      tone: ok === list.length ? 'success' : 'danger',
+    });
+  };
+
+  const withPhone = contacts.filter((c) => normalizarTelefoneBR(c.telefone));
+  const nSel = contacts.filter((c) => selected.has(c.staff_id) && normalizarTelefoneBR(c.telefone)).length;
+
+  return (
+    <Modal
+      open={!!board}
+      onClose={() => !sending && onClose()}
+      size="md"
+      title="Enviar o quadro pelo WhatsApp"
+      subtitle={info ? `${info.absent_name} · ${dateBR(info.board_date)}` : 'Professores substitutos'}
+      icon={<MessageCircle className="h-5 w-5" />}
+      footer={
+        <>
+          <Button variant="secondary" disabled={sending} onClick={onClose}>
+            {Object.keys(result).length ? 'Fechar' : 'Agora não'}
+          </Button>
+          <Button icon={Send} loading={sending} disabled={!nSel || loading} onClick={send}>
+            Enviar para {nSel} {nSel === 1 ? 'professor' : 'professores'}
+          </Button>
+        </>
+      }
+    >
+      {loading ? (
+        <div className="space-y-2">
+          <Skeleton className="h-12" />
+          <Skeleton className="h-12" />
+        </div>
+      ) : error ? (
+        <Alert tone="danger">{error}</Alert>
+      ) : contacts.length === 0 ? (
+        <Alert tone="warning">Este quadro não tem professores substitutos cadastrados na equipe.</Alert>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[13px] text-[var(--text-muted)]">
+            Cada professor recebe só as aulas dele. O aviso no Portal Docente já foi enviado.
+          </p>
+          <ul className="space-y-2">
+            {contacts.map((c) => {
+              const tel = normalizarTelefoneBR(c.telefone);
+              const r = result[c.staff_id];
+              return (
+                <li key={c.staff_id}>
+                  <label className={cx('flex items-start gap-3 rounded-2xl border border-[var(--border)] p-3', tel ? 'cursor-pointer' : 'opacity-70')}>
+                    <input
+                      type="checkbox"
+                      disabled={!tel || sending}
+                      checked={!!tel && selected.has(c.staff_id)}
+                      onChange={(e) =>
+                        setSelected((prev) => {
+                          const n = new Set(prev);
+                          if (e.target.checked) n.add(c.staff_id);
+                          else n.delete(c.staff_id);
+                          return n;
+                        })
+                      }
+                      className="mt-1 h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[14px] font-semibold text-[var(--text-heading)]">{c.nome || 'Professor'}</span>
+                        {r && <Badge tone={r.ok ? 'success' : 'danger'}>{r.text}</Badge>}
+                      </span>
+                      <span className="block text-[12px] tabular-nums text-[var(--text-muted)]">
+                        {tel ? formatarTelefoneBR(tel) : 'Sem celular no cadastro da equipe'}
+                      </span>
+                      <span className="mt-1 block text-[12px] text-[var(--text-body)]">
+                        {c.aulas.map((a) => `${a.period}º ${a.class_name || ''}`).join(' · ')}
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          {withPhone.length < contacts.length && (
+            <p className="text-[12px] text-[#A15C07]">Para quem está sem celular, cadastre o telefone em Equipe e envie de novo.</p>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}

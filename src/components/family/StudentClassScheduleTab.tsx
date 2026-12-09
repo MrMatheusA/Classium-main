@@ -21,7 +21,6 @@ import {
 import { usePlatform } from '../../context/PlatformContext';
 import { supabase } from '../../lib/supabase';
 import { institutionService } from '../../services/institutionService';
-import { classScheduleService } from '../../services/schedule/classScheduleService';
 
 interface ClassScheduleItem {
   id?: string;
@@ -277,94 +276,49 @@ export const StudentClassScheduleTab: React.FC<StudentClassScheduleTabProps> = (
       setLoading(true);
       setFetchError(null);
 
-      // 3.1 Fetch class schedules with exact existing database schema columns
-      let loadedRecords: ClassScheduleItem[] = [];
-      try {
-        const { data: scheduleData, error: schedErr } = await supabase
-          .from('class_schedules')
-          .select('id, organization_id, class_id, day_of_week, period_number, start_time, end_time, discipline_name, teacher_name, room')
-          .eq('class_id', targetClassId)
-          .order('day_of_week', { ascending: true })
-          .order('period_number', { ascending: true });
-
-        if (!schedErr && scheduleData && scheduleData.length > 0) {
-          loadedRecords = scheduleData;
-        } else if (schedErr && schedErr.code !== 'PGRST116') {
-          console.warn('[StudentClassScheduleTab] Supabase direct query notice:', schedErr.message);
-        }
-      } catch (e) {
-        console.warn('[StudentClassScheduleTab] Direct query exception:', e);
+      // Grade publicada + horários oficiais do turno (início, recreio e término) por uma função segura do banco.
+      // Antes a família lia as tabelas direto e o banco bloqueava, então o relógio ficava vazio.
+      const studentId = (studentObj as any)?.id || selectedStudentId;
+      const { data: tt, error: ttErr } = await supabase.rpc('classium_family_timetable', { p_student: studentId });
+      if (ttErr || !tt?.success) {
+        setSchedules([]);
+        setTimeSlots([]);
+        setFetchError(tt?.error || 'Não foi possível carregar a grade de horários. Tente de novo.');
+        return;
       }
 
-      // 3.2 If direct query returned empty or was restricted by RLS, query official API proxy
-      if (loadedRecords.length === 0) {
-        try {
-          const res = await fetch(`/api/family/classes/${encodeURIComponent(targetClassId)}/schedule`, {
-            headers: { 'x-organization-id': targetSchoolId }
-          });
-          if (res.ok) {
-            const resJson = await res.json();
-            if (resJson.success && Array.isArray(resJson.schedules)) {
-              loadedRecords = resJson.schedules;
-            }
-          } else {
-            console.warn('[StudentClassScheduleTab] API proxy responded with status:', res.status);
-          }
-        } catch (apiErr: any) {
-          console.warn('[StudentClassScheduleTab] API proxy exception:', apiErr);
-        }
-      }
-
+      const loadedRecords: ClassScheduleItem[] = (tt.schedules || []).map((r: any, idx: number) => ({
+        id: `${r.day_of_week}-${r.period_number}-${idx}`,
+        class_id: tt.class?.id || targetClassId,
+        day_of_week: r.day_of_week,
+        period_number: r.period_number ?? undefined,
+        start_time: r.start_time || '',
+        end_time: r.end_time || '',
+        discipline_name: r.discipline_name || '',
+        teacher_name: r.teacher_name || undefined,
+        room: r.room || undefined,
+      }));
       setSchedules(loadedRecords);
 
-      // horários a partir da própria grade (vale se a escola ainda não cadastrou os horários do turno)
-      const periodsFromGrade = Array.from(
-        new Map(
-          loadedRecords
-            .filter((r: any) => r.period_number)
-            .map((r: any) => [Number(r.period_number), r] as [number, any])
-        ).values()
-      )
-        .sort((a: any, b: any) => Number(a.period_number) - Number(b.period_number))
-        .map((r: any) => ({
-          id: `p-${r.period_number}`,
-          label: `${r.period_number}ª AULA`,
-          start: (r.start_time || '').slice(0, 5),
-          end: (r.end_time || '').slice(0, 5),
-          timeSlot: `${(r.start_time || '').slice(0, 5)} - ${(r.end_time || '').slice(0, 5)}`,
-          isInterval: false,
-          periodNumber: Number(r.period_number),
-        }));
-      setTimeSlots(periodsFromGrade);
+      setTimeSlots(
+        (tt.slots || []).map((p: any, idx: number) => ({
+          id: `slot-${idx}`,
+          label: String(p.label || '').toUpperCase(),
+          start: p.start || '',
+          end: p.end || '',
+          timeSlot: `${p.start || ''} - ${p.end || ''}`,
+          isInterval: Boolean(p.is_break),
+          periodNumber: p.period_number ?? undefined,
+        })),
+      );
 
-      // 3.3 Fetch Shifts and Dynamic Time Slots from single source of truth
-      try {
-        const resolvedShiftName = (studentObj as any)?.shift || '';
-        const shiftData = resolvedShiftName ? await classScheduleService.getShiftInfo(targetSchoolId, resolvedShiftName) : null;
-        if (shiftData) {
-          setShiftsInfo({
-            name: shiftData.name || resolvedShiftName,
-            startTime: shiftData.startTime || '',
-            endTime: shiftData.endTime || '',
-            intervalStart: shiftData.breakStart || '',
-            intervalEnd: shiftData.breakEnd || '',
-          });
-
-          if (shiftData.periods && shiftData.periods.length > 0) {
-            setTimeSlots(shiftData.periods.map(p => ({
-              id: p.id,
-              label: p.label.toUpperCase(),
-              start: p.startTime,
-              end: p.endTime,
-              timeSlot: `${p.startTime} - ${p.endTime}`,
-              isInterval: Boolean(p.isBreak),
-              periodNumber: p.periodNumber
-            })));
-          }
-        }
-      } catch (shiftErr) {
-        console.warn('Aviso ao carregar turno dinâmico:', shiftErr);
-      }
+      setShiftsInfo({
+        name: tt.shift_name || tt.class?.shift || '',
+        startTime: tt.start || '',
+        endTime: tt.end || '',
+        intervalStart: tt.break_start || '',
+        intervalEnd: tt.break_end || '',
+      });
 
     } catch (err: any) {
       console.error('[StudentClassScheduleTab] Erro ao carregar horários:', err);

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { resolveOrgId } from '../../services/tenant';
+import { conductRoutineRadarService } from '../../services/conductRoutineRadarService';
 import { Alert, Avatar, Badge, Button, Card, CardHeader, EmptyState, Field, Modal, Skeleton, cx, inputCls } from '../ui/kit';
 import { MetricStrip, Segmented } from '../ui/ModuleParts';
 
@@ -643,6 +644,14 @@ function StudentModal({
   onClose: () => void;
   onSaved: (text: string) => void;
 }) {
+  // advertência lançada pela coordenação/direção no atendimento
+  const [advLevel, setAdvLevel] = useState<'leve' | 'media' | 'gravissima' | 'elogio'>('leve');
+  const [advText, setAdvText] = useState('');
+  const [advFamily, setAdvFamily] = useState(true);
+  const [advWhats, setAdvWhats] = useState(false);
+  const [advSaving, setAdvSaving] = useState(false);
+  const [advMsg, setAdvMsg] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
+
   const [type, setType] = useState('conversa');
   const [date, setDate] = useState(todayISO());
   const [notes, setNotes] = useState('');
@@ -678,6 +687,59 @@ function StudentModal({
     }
     setNotes('');
     onSaved(`Intervenção registrada na ficha de ${student.name}.`);
+  };
+
+  const currentQ = (() => {
+    const m = new Date().getMonth() + 1;
+    return m <= 4 ? 1 : m <= 8 ? 2 : 3;
+  })();
+  const balanceNow = byQuarter.find((b) => b.q === currentQ)?.points ?? cfg.base_points;
+  const advPoints = advLevel === 'elogio' ? 0 : Number(cfg[advLevel]) || 0;
+
+  const saveAdvertencia = async () => {
+    if (!student) return;
+    if (!advText.trim()) {
+      setAdvMsg({ tone: 'danger', text: 'Descreva o que aconteceu.' });
+      return;
+    }
+    setAdvSaving(true);
+    setAdvMsg(null);
+    const severity = advLevel === 'gravissima' ? 'Gravíssima' : advLevel === 'media' ? 'Média' : advLevel === 'elogio' ? 'Elogio' : 'Leve';
+    const res = await conductRoutineRadarService.recordOccurrence({
+      studentId: student.id,
+      classId: student.class_id || undefined,
+      recordType: advLevel,
+      title: advLevel === 'elogio' ? 'Elogio' : `Advertência ${severity.toLowerCase()}`,
+      description: advText.trim(),
+      points: advPoints,
+      items: [],
+      notifyFamily: advFamily,
+      alertPedagogical: true,
+    });
+    if (!res.success) {
+      setAdvSaving(false);
+      setAdvMsg({ tone: 'danger', text: res.error || 'Não foi possível registrar. Nada foi descontado.' });
+      return;
+    }
+    let wa = '';
+    if (advWhats) {
+      const r = await conductRoutineRadarService.sendOccurrenceWhatsApp({
+        studentId: student.id,
+        studentName: student.name,
+        isPositive: advLevel === 'elogio',
+        severity,
+        items: [],
+        note: advText.trim(),
+        deduction: advPoints,
+        balance: res.newBalance,
+        base: cfg.base_points,
+      });
+      wa = ` ${r.message}`;
+    }
+    setAdvSaving(false);
+    setAdvText('');
+    setAdvMsg({ tone: 'success', text: `Registrado${advPoints ? `: −${fmtPts(advPoints)} ponto(s)` : ''}.${advFamily ? ' A família foi avisada no portal.' : ''}${wa}` });
+    onSaved(`Registro lançado para ${student.name}.`);
   };
 
   const print = () => {
@@ -726,6 +788,54 @@ function StudentModal({
               <p className="text-[12px] text-[var(--text-muted)]">No ano</p>
               <p className="font-serif text-[20px] font-semibold tabular-nums text-[var(--text-heading)]">{totalAdv}</p>
               <BandBadge count={totalAdv} />
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--border)] p-4">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-[14px] font-semibold text-[var(--text-heading)]">Lançar advertência ou elogio</p>
+              <span className="text-[12px] text-[var(--text-muted)]">Saldo no {currentQ}º trimestre: {fmtPts(balanceNow)} de {fmtPts(cfg.base_points)}</span>
+            </div>
+            {advMsg && (
+              <div className="mb-3">
+                <Alert tone={advMsg.tone}>{advMsg.text}</Alert>
+              </div>
+            )}
+            <div className="mb-3 flex flex-wrap gap-2">
+              {(
+                [
+                  ['leve', `Leve −${fmtPts(cfg.leve)}`],
+                  ['media', `Média −${fmtPts(cfg.media)}`],
+                  ['gravissima', `Gravíssima −${fmtPts(cfg.gravissima)}`],
+                  ['elogio', 'Elogio'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={advLevel === id}
+                  onClick={() => setAdvLevel(id)}
+                  className={cx('rounded-full border px-3 py-1.5 text-[13px] font-semibold', advLevel === id ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--border)] text-[var(--text-body)]')}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <Field label="O que aconteceu" required>
+              {(id) => <textarea id={id} rows={3} value={advText} onChange={(e) => setAdvText(e.target.value)} placeholder="Relato objetivo do atendimento" className={cx(inputCls, 'resize-y')} />}
+            </Field>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-4 text-[13px] text-[var(--text-body)]">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={advFamily} onChange={(e) => setAdvFamily(e.target.checked)} className="h-4 w-4" /> Avisar a família no portal
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={advWhats} onChange={(e) => setAdvWhats(e.target.checked)} className="h-4 w-4" /> Enviar pelo WhatsApp
+                </label>
+              </div>
+              <Button icon={ShieldAlert} loading={advSaving} variant={advLevel === 'gravissima' ? 'danger' : 'primary'} onClick={saveAdvertencia}>
+                Registrar
+              </Button>
             </div>
           </div>
 

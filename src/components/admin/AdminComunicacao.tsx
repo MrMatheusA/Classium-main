@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
+import { supabase } from '../../lib/supabase';
+import {
+  cancelarWhatsAppAgendado,
+  listarWhatsAppAgendado,
+  processarWhatsAppAgendado,
+  type GrupoAgendado,
+} from '../../services/whatsapp/whatsappEmMassa';
 import { RealtimeService } from '../../services/RealtimeService';
 import { sanitizeHtml } from '../../utils/sanitize';
 import {
@@ -22,6 +29,7 @@ import {
   Eye,
   GraduationCap,
   Layers,
+  MessageCircle,
   MessageSquare,
   PenTool,
   Plus,
@@ -92,6 +100,29 @@ const TARGET_MODES: { id: TargetMode; label: string; icon: LucideIcon }[] = [
   { id: 'staff', label: 'Equipe e professores', icon: ShieldCheck },
 ];
 
+/** Tipo do comunicado (aba onde foi criado) */
+const TYPE_FILTERS: { id: string; label: string }[] = [
+  { id: 'all', label: 'Todos' },
+  { id: 'urgent', label: 'Urgentes' },
+  { id: 'signature', label: 'Assinaturas' },
+  { id: 'convocation', label: 'Convocações' },
+  { id: 'info', label: 'Informativos' },
+];
+const typeOf = (item: AnnouncementItem) => {
+  const t = (item.type_code || '').toLowerCase();
+  if (t.startsWith('urg')) return 'urgent';
+  if (t.startsWith('sign') || t.startsWith('assin') || item.requires_signature) return 'signature';
+  if (t.startsWith('conv')) return 'convocation';
+  return 'info';
+};
+const ORIGEM_LABEL: Record<string, string> = {
+  urgente: 'Urgente',
+  assinatura: 'Assinatura',
+  convocacao: 'Convocação',
+  informativo: 'Informativo',
+  manual: 'Mensagem',
+};
+
 const PUBLISH_ACTIONS: { id: 'publish' | 'schedule' | 'draft'; label: string; desc: string }[] = [
   { id: 'publish', label: 'Publicar agora', desc: 'Aparece na hora para quem recebe' },
   { id: 'schedule', label: 'Agendar', desc: 'Sai na data programada' },
@@ -113,6 +144,12 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [targetFilter, setTargetFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [classMap, setClassMap] = useState<Record<string, string[]>>({});
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [waGroups, setWaGroups] = useState<GrupoAgendado[]>([]);
 
   // Janelas
   const [selectedAnnouncement, setSelectedAnnouncement] = useState<AnnouncementItem | null>(null);
@@ -157,6 +194,16 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
       if (res.error) setErrorMessage(res.error);
       if (res.data) {
         setItems(res.data.items || []);
+        const org = res.data.organization_id || organizationId;
+        if (org) {
+          const { data: cm } = await supabase.rpc('classium_communication_class_map', { p_org: org });
+          if (cm?.success) {
+            const m: Record<string, string[]> = {};
+            (cm.items || []).forEach((r: any) => (m[r.id] = (r.class_ids || []).map(String)));
+            setClassMap(m);
+          }
+          setWaGroups(await listarWhatsAppAgendado(org));
+        }
         setTotal(res.data.total ?? res.data.items?.length ?? 0);
         setCanManage(res.data.can_manage ?? true);
       } else {
@@ -210,6 +257,48 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organizationId]);
+
+  // WhatsApp em partes: enquanto esta tela estiver aberta, as partes que chegaram na hora saem
+  // (o agendador do banco também faz isso a cada minuto, mesmo com a tela fechada)
+  useEffect(() => {
+    if (!organizationId) return;
+    let alive = true;
+    const tick = async () => {
+      const r = await processarWhatsAppAgendado();
+      if (!alive) return;
+      if (r?.processados || waGroups.some((g) => g.pendentes > 0)) setWaGroups(await listarWhatsAppAgendado(organizationId));
+    };
+    const t = window.setInterval(tick, 60000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId, waGroups.length]);
+
+  const handleCancelWa = async (g: GrupoAgendado) => {
+    const r = await cancelarWhatsAppAgendado(g.grupo_id);
+    if (!r.ok) return showToast(r.error || 'Não foi possível cancelar.', 'danger');
+    showToast('Partes que ainda não saíram foram canceladas.');
+    if (organizationId) setWaGroups(await listarWhatsAppAgendado(organizationId));
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    setBulkDeleting(true);
+    const org = organizationId || items[0]?.organization_id;
+    const { data, error } = await supabase.rpc('classium_delete_communications', { p_org: org, p_ids: ids });
+    setBulkDeleting(false);
+    if (error || !data?.success) {
+      showToast(data?.error || 'Não foi possível excluir. Nada foi apagado; tente de novo.', 'danger');
+      return;
+    }
+    showToast(`${data.deleted} ${data.deleted === 1 ? 'comunicado excluído' : 'comunicados excluídos'}.`);
+    setSelectedIds(new Set());
+    setConfirmBulk(false);
+    await loadAnnouncements();
+  };
 
   const handleRunPurge = async () => {
     setPurging(true);
@@ -399,14 +488,51 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
           if (targetFilter === 'students' && !t.includes('student') && !t.includes('aluno')) return false;
           if (targetFilter === 'staff' && !t.includes('staff') && !t.includes('prof') && !t.includes('teacher')) return false;
         }
-        if (classFilter !== 'all' && getClassName(item) !== classFilter) return false;
+        if (typeFilter !== 'all' && typeOf(item) !== typeFilter) return false;
+        if (classFilter !== 'all' && !(classMap[item.id] || []).includes(classFilter)) return false;
         return true;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, searchTerm, statusFilter, targetFilter, classFilter],
+    [items, searchTerm, statusFilter, targetFilter, classFilter, typeFilter, classMap],
   );
 
-  const uniqueClasses = useMemo(() => Array.from(new Set(items.map(getClassName).filter((c) => c && c !== '—'))), [items]);
+  // todas as turmas cadastradas na escola
+  const classOptions = useMemo(
+    () => [...audienceClasses].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true })),
+    [audienceClasses],
+  );
+  const typeCounts = useMemo(() => {
+    const c: Record<string, number> = { all: items.length, urgent: 0, signature: 0, convocation: 0, info: 0 };
+    items.forEach((i) => (c[typeOf(i)] = (c[typeOf(i)] || 0) + 1));
+    return c;
+  }, [items]);
+
+  // seleção: só o que está visível com os filtros
+  const visibleIds = useMemo(() => filteredItems.map((i) => i.id).filter(Boolean), [filteredItems]);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+  const someVisibleSelected = visibleIds.some((id) => selectedIds.has(id));
+  const toggleOne = (id: string) =>
+    setSelectedIds((prev) => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const toggleAllVisible = () =>
+    setSelectedIds((prev) => {
+      const n = new Set(prev);
+      if (allVisibleSelected) visibleIds.forEach((id) => n.delete(id));
+      else visibleIds.forEach((id) => n.add(id));
+      return n;
+    });
+  useEffect(() => {
+    // tira da seleção o que não existe mais
+    setSelectedIds((prev) => {
+      const ids = new Set(items.map((i) => i.id));
+      const n = new Set(Array.from(prev).filter((id) => ids.has(id)));
+      return n.size === prev.size ? prev : n;
+    });
+  }, [items]);
 
   const counts = useMemo(() => {
     const t = (i: AnnouncementItem) => (i.target_type || i.target || '').toLowerCase();
@@ -420,7 +546,7 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
     };
   }, [items]);
 
-  const hasFilters = searchTerm || statusFilter !== 'all' || targetFilter !== 'all' || classFilter !== 'all';
+  const hasFilters = searchTerm || statusFilter !== 'all' || targetFilter !== 'all' || classFilter !== 'all' || typeFilter !== 'all';
 
   const studentOptions = useMemo(() => {
     const q = searchStudentTerm.trim().toLowerCase();
@@ -517,8 +643,81 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
 
       {errorMessage && <Alert tone="danger">{errorMessage}</Alert>}
 
+      {/* WhatsApp em partes (grande escala) */}
+      {waGroups.some((g) => g.pendentes > 0 || Date.now() - new Date(g.criado_em).getTime() < 6 * 3600000) && (
+        <Card>
+          <div className="mb-3 flex items-center gap-2">
+            <MessageCircle className="h-4 w-4 text-[#128C4A]" />
+            <h3 className="text-[15px] font-semibold text-[var(--text-heading)]">WhatsApp em partes</h3>
+            <span className="text-[12px] text-[var(--text-muted)]">uma parte por minuto, para o número da escola não ser bloqueado</span>
+          </div>
+          <ul className="space-y-2">
+            {waGroups
+              .filter((g) => g.pendentes > 0 || Date.now() - new Date(g.criado_em).getTime() < 6 * 3600000)
+              .map((g) => {
+                const done = g.enviadas + g.falhas + g.canceladas;
+                const pct = g.partes ? Math.round((done / g.partes) * 100) : 0;
+                return (
+                  <li key={g.grupo_id} className="rounded-2xl border border-[var(--border)] bg-[var(--bg-card-alt)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] font-semibold text-[var(--text-heading)]">
+                          {ORIGEM_LABEL[g.origem] || 'Comunicado'} · {g.quantidade} números
+                        </p>
+                        <p className="truncate text-[12px] text-[var(--text-muted)]">{g.texto.replace(/\*/g, '')}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge tone={g.pendentes > 0 ? 'warning' : g.falhas > 0 ? 'danger' : 'success'}>
+                          {g.pendentes > 0
+                            ? `${g.enviadas} de ${g.partes} partes agendadas já saíram`
+                            : g.falhas > 0
+                              ? `${g.falhas} parte(s) com falha`
+                              : g.canceladas > 0
+                                ? 'Cancelado'
+                                : 'Concluído'}
+                        </Badge>
+                        {g.pendentes > 0 && canManage && (
+                          <Button size="sm" variant="ghost" onClick={() => handleCancelWa(g)}>
+                            Cancelar o resto
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--border)]">
+                      <div className="h-full rounded-full bg-[#128C4A] transition-[width] duration-500" style={{ width: `${pct}%` }} />
+                    </div>
+                    {g.pendentes > 0 && g.termina_em && (
+                      <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                        Última parte por volta das {new Date(g.termina_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+          </ul>
+        </Card>
+      )}
+
       {/* Lista */}
       <Card padded={false} className="overflow-hidden">
+        <div className="flex flex-wrap gap-1.5 border-b border-[var(--border)] px-4 pt-4 sm:px-5" role="tablist" aria-label="Tipo de comunicado">
+          {TYPE_FILTERS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={typeFilter === t.id}
+              onClick={() => setTypeFilter(t.id)}
+              className={cx(
+                '-mb-px flex items-center gap-1.5 rounded-t-xl border-b-2 px-3 pb-2.5 pt-1 text-[13px] font-semibold transition-colors',
+                typeFilter === t.id ? 'border-[var(--accent)] text-[var(--text-heading)]' : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-heading)]',
+              )}
+            >
+              {t.label}
+              <span className="rounded-full bg-[var(--bg-card-alt)] px-1.5 text-[11px] tabular-nums">{typeCounts[t.id] ?? 0}</span>
+            </button>
+          ))}
+        </div>
         <div className="grid gap-3 border-b border-[var(--border)] p-4 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr] sm:p-5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -548,13 +747,30 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
           </select>
           <select aria-label="Turma" value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className={inputCls}>
             <option value="all">Todas as turmas</option>
-            {uniqueClasses.map((cls, idx) => (
-              <option key={`cls-${cls}-${idx}`} value={cls}>
-                {cls}
+            {classOptions.map((cls) => (
+              <option key={cls.id} value={cls.id}>
+                {cls.name}
+                {cls.shift ? ` · ${cls.shift}` : ''}
               </option>
             ))}
           </select>
         </div>
+
+        {canManage && selectedIds.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--accent-soft)] px-4 py-3 sm:px-5">
+            <span className="text-[13px] font-semibold text-[var(--text-heading)]">
+              {selectedIds.size} {selectedIds.size === 1 ? 'comunicado selecionado' : 'comunicados selecionados'}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                Desmarcar
+              </Button>
+              <Button size="sm" variant="danger" icon={Trash2} onClick={() => setConfirmBulk(true)}>
+                Excluir selecionados
+              </Button>
+            </div>
+          </div>
+        )}
 
         {loading && items.length === 0 ? (
           <div className="space-y-2 p-5">
@@ -577,6 +793,7 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
                       setStatusFilter('all');
                       setTargetFilter('all');
                       setClassFilter('all');
+                      setTypeFilter('all');
                     }}
                   >
                     Limpar filtros
@@ -593,6 +810,20 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
           <TableShell minWidth={920}>
             <thead className="bg-[var(--bg-card-alt)]">
               <tr>
+                {canManage && (
+                  <th className={cx(thCls, 'w-10 pr-0')}>
+                    <input
+                      type="checkbox"
+                      aria-label="Marcar todos"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = !allVisibleSelected && someVisibleSelected;
+                      }}
+                      onChange={toggleAllVisible}
+                      className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                    />
+                  </th>
+                )}
                 <th className={thCls}>Comunicado</th>
                 <th className={thCls}>Para</th>
                 <th className={thCls}>Autor</th>
@@ -612,7 +843,22 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
                 const cls = getClassName(item);
                 const author = getAuthorDisplay(item);
                 return (
-                  <tr key={item.id || `row-${idx}`} className="group cursor-pointer transition-colors hover:bg-[var(--bg-card-alt)]" onClick={() => setSelectedAnnouncement(item)}>
+                  <tr
+                    key={item.id || `row-${idx}`}
+                    className={cx('group cursor-pointer transition-colors hover:bg-[var(--bg-card-alt)]', selectedIds.has(item.id) && 'bg-[var(--accent-soft)]')}
+                    onClick={() => setSelectedAnnouncement(item)}
+                  >
+                    {canManage && (
+                      <td className={cx(tdCls, 'w-10 pr-0')} onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Marcar ${item.title}`}
+                          checked={selectedIds.has(item.id)}
+                          onChange={() => toggleOne(item.id)}
+                          className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                        />
+                      </td>
+                    )}
                     <td className={cx(tdCls, 'max-w-[340px]')}>
                       <div className="flex items-center gap-2">
                         <p className="truncate font-semibold text-[var(--text-heading)] transition-colors group-hover:text-[var(--accent)]">{item.title}</p>
@@ -908,6 +1154,37 @@ export function AdminComunicacao({ organizationId, onOpenEditor }: AdminComunica
         <p className="text-[14px] leading-relaxed text-[var(--text-body)]">
           <strong className="text-[var(--text-heading)]">“{deletingItem?.title}”</strong> sai do mural e do Portal da Família de todos que receberam. Não dá para desfazer.
         </p>
+      </Modal>
+
+      {/* Excluir selecionados */}
+      <Modal
+        open={confirmBulk}
+        onClose={() => !bulkDeleting && setConfirmBulk(false)}
+        size="sm"
+        title={`Excluir ${selectedIds.size} ${selectedIds.size === 1 ? 'comunicado' : 'comunicados'}?`}
+        footer={
+          <>
+            <Button variant="secondary" disabled={bulkDeleting} onClick={() => setConfirmBulk(false)}>
+              Cancelar
+            </Button>
+            <Button variant="danger" icon={Trash2} loading={bulkDeleting} onClick={handleBulkDelete}>
+              Excluir todos os selecionados
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[14px] leading-relaxed text-[var(--text-body)]">
+          Os comunicados selecionados saem do mural e do Portal da Família de todos que receberam. Não dá para desfazer.
+        </p>
+        <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto rounded-2xl bg-[var(--bg-card-alt)] p-3 text-[13px] text-[var(--text-heading)]">
+          {items
+            .filter((i) => selectedIds.has(i.id))
+            .slice(0, 30)
+            .map((i) => (
+              <li key={i.id} className="truncate">• {i.title}</li>
+            ))}
+          {selectedIds.size > 30 && <li className="text-[var(--text-muted)]">e mais {selectedIds.size - 30}</li>}
+        </ul>
       </Modal>
 
       {/* Apagar antigos */}

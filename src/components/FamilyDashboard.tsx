@@ -11,7 +11,7 @@ import { RoutineRadarTab } from './family/RoutineRadarTab';
 import { SchoolCalendarTab } from './family/SchoolCalendarTab';
 import { LostFoundTab } from './family/LostFoundTab';
 import { GateQRCodeTab } from './family/GateQRCodeTab';
-import { TutorsMarketplaceTab } from './family/TutorsMarketplaceTab';
+import { EncontrarEspecialistaTab } from './family/EncontrarEspecialistaTab';
 import { AppointmentTab } from './family/AppointmentTab';
 import { ClimateSurveyTab } from './family/ClimateSurveyTab';
 import { DocsChatTab } from './family/DocsChatTab';
@@ -73,7 +73,7 @@ const TABS: { id: number; label: string; icon: LucideIcon }[] = [
   { id: 13, label: 'Alimentação', icon: Utensils },
   { id: 7, label: 'Acesso à escola', icon: QrCode },
   { id: 6, label: 'Achados e perdidos', icon: Shirt },
-  { id: 9, label: 'Especialistas', icon: BookOpen },
+  { id: 9, label: 'Encontrar Especialista', icon: BookOpen },
   { id: 14, label: 'Aparência', icon: Palette },
 ];
 
@@ -200,7 +200,7 @@ export function FamilyDashboard() {
       case 8:
         return <TransportTab />;
       case 9:
-        return <TutorsMarketplaceTab />;
+        return <EncontrarEspecialistaTab />;
       case 10:
         return <AppointmentTab />;
       case 11:

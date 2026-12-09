@@ -10,6 +10,7 @@ import { PedagogicalGeneratorModal } from './studio/PedagogicalGeneratorModal';
 import { exportToWord, exportToPDF } from './studio/ExportManager';
 import { classesService, ClassEntity, DisciplineEntity } from '../services/classes/classes.service';
 import { activitiesService, ActivityRecord } from '../services/activities/activities.service';
+import { activityReviewService, ACTIVITY_REVIEW_LABEL } from '../services/activities/activityReview.service';
 import { useAuth } from '../hooks/useAuth';
 import {
   ajustarAtividade,
@@ -28,7 +29,7 @@ import {
   Wand2, Shield, Grid, Search, ArrowRight, FileDown, RefreshCw,
   Users, Award, HelpCircle, CheckCircle2, Sliders, ChevronRight,
   Eye, EyeOff, Layout, FileSpreadsheet, Share2,
-  Save, CloudUpload, FolderOpen, History, Copy, Database, Check, AlertCircle, Calendar, Tag, FileCheck, X
+  Save, CloudUpload, FolderOpen, History, Copy, Database, Check, AlertCircle, Calendar, Tag, FileCheck, X, Send
 } from 'lucide-react';
 
 export interface EducaStudioProps {
@@ -60,7 +61,8 @@ export function EducaStudio({
   onOpenShiftModal
 }: EducaStudioProps) {
   const { profile } = useAuth();
-  const orgId = profile?.organization_id || '11111111-1111-1111-1111-111111111111';
+  // escola da pessoa logada (sem escola de exemplo: a atividade precisa ir para a escola certa)
+  const orgId = profile?.organization_id || '';
 
   // Classes & Disciplines from Database
   const [dbClasses, setDbClasses] = useState<ClassEntity[]>([]);
@@ -253,6 +255,10 @@ export function EducaStudio({
   const [currentActivityId, setCurrentActivityId] = useState<string | null>(null);
   const [activityStatus, setActivityStatus] = useState<'draft' | 'published' | 'archived'>('published');
   const [isSaving, setIsSaving] = useState(false);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [reviewNote, setReviewNote] = useState('');
+  const [isSendingReview, setIsSendingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [isMyActivitiesModalOpen, setIsMyActivitiesModalOpen] = useState(false);
@@ -315,7 +321,7 @@ export function EducaStudio({
   }, [orgId, loadSavedActivities]);
 
   // 1.2 Explicit Persistence: Save to banco (Draft or Published)
-  const handleSaveActivity = async (targetStatus: 'draft' | 'published' = 'published') => {
+  const handleSaveActivity = async (targetStatus: 'draft' | 'published' = 'published', silent = false): Promise<string | null> => {
     setIsSaving(true);
     try {
       const selectedCls = activeClasses.find(c => c.id === currentSelectedClassId);
@@ -352,20 +358,46 @@ export function EducaStudio({
         setLastSavedTime(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
         setHasUnsavedChanges(false);
         await loadSavedActivities();
-        showToast(
-          targetStatus === 'published'
-            ? ' Atividade salva e publicada com sucesso!'
-            : ' Rascunho salvo com sucesso!'
-        );
+        if (!silent) {
+          showToast(
+            targetStatus === 'published'
+              ? ' Atividade salva e publicada com sucesso!'
+              : ' Rascunho salvo com sucesso!'
+          );
+        }
+        return result.activity.id;
       } else {
         throw new Error(result.error || 'Erro ao persistir atividade.');
       }
     } catch (err: any) {
       console.error(err);
       showToast(`Erro ao salvar: ${err.message}`);
+      return null;
     } finally {
       setIsSaving(false);
     }
+  };
+
+  // Envia a atividade para análise do Pedagógico (salva antes, para ir a versão atual)
+  const handleSendToPedagogico = async () => {
+    setIsSendingReview(true);
+    setReviewError(null);
+    const id = await handleSaveActivity('published', true);
+    if (!id) {
+      setIsSendingReview(false);
+      setReviewError('Não foi possível salvar a atividade antes de enviar. Tente de novo.');
+      return;
+    }
+    const r = await activityReviewService.submit(id, reviewNote.trim() || undefined);
+    setIsSendingReview(false);
+    if (!r.success) {
+      setReviewError(r.error || 'Não foi possível enviar ao pedagógico.');
+      return;
+    }
+    setReviewModalOpen(false);
+    setReviewNote('');
+    await loadSavedActivities();
+    showToast(' Atividade enviada ao Pedagógico para análise.');
   };
 
   // 1.3 Load an existing activity into the canvas
@@ -927,6 +959,65 @@ export function EducaStudio({
       )}
 
       {/* Minhas Atividades Salvas Modal */}
+      {reviewModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="studio-review-title">
+          <div className="w-full max-w-md space-y-4 rounded-3xl border border-[var(--border)] bg-[var(--bg-card)] p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="studio-review-title" className="text-[17px] font-semibold text-[var(--text-heading)]">Enviar ao pedagógico</h3>
+                <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+                  A coordenação analisa e aprova ou devolve com orientações. Você recebe o retorno em Comunicados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSendingReview && setReviewModalOpen(false)}
+                aria-label="Fechar"
+                className="rounded-xl p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--text-heading)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="rounded-2xl bg-[var(--bg-card-alt)] px-4 py-3 text-[13px] text-[var(--text-body)]">
+              <strong className="text-[var(--text-heading)]">{document.title || 'Atividade sem título'}</strong>
+              <span className="block text-[12px] text-[var(--text-muted)]">
+                {[subject, grade, activeClasses.find((c) => c.id === currentSelectedClassId)?.name].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+            <label className="block space-y-1.5">
+              <span className="text-[13px] font-medium text-[var(--text-heading)]">Recado para a coordenação (opcional)</span>
+              <textarea
+                rows={3}
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+                placeholder="Ex.: prova do 3º trimestre, aplicar dia 15"
+                className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-3 text-[13px] text-[var(--text-heading)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+            {reviewError && <p className="rounded-xl bg-rose-50 px-3 py-2 text-[13px] text-rose-800">{reviewError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSendingReview}
+                onClick={() => setReviewModalOpen(false)}
+                className="h-10 rounded-full border border-[var(--border)] px-4 text-[13px] font-semibold text-[var(--text-heading)]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isSendingReview}
+                onClick={handleSendToPedagogico}
+                className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-[13px] font-semibold text-[var(--accent-fg)] disabled:opacity-60"
+              >
+                {isSendingReview ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                {isSendingReview ? 'Enviando…' : 'Salvar e enviar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isMyActivitiesModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in no-print">
           <div className="bg-[var(--bg-card-alt)] border border-[var(--border)] rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-[0_24px_60px_-34px_rgba(16,24,40,0.35)] overflow-hidden">
@@ -1044,6 +1135,17 @@ export function EducaStudio({
                           }`}>
                             {act.status === 'published' ? ' Publicada' : ' Rascunho'}
                           </span>
+                          {(act as any).review_status && (
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-semibold border ${
+                              (act as any).review_status === 'aprovada'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : (act as any).review_status === 'devolvida'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                  : 'bg-sky-50 border-sky-200 text-sky-800'
+                            }`}>
+                              Pedagógico: {ACTIVITY_REVIEW_LABEL[(act as any).review_status as 'enviada' | 'aprovada' | 'devolvida'] || (act as any).review_status}
+                            </span>
+                          )}
                           <span className="text-[10px] text-amber-700 font-bold bg-[var(--bg-card-alt)] px-2 py-0.5 rounded-md border border-[var(--border)]">
                             {act.subject} • {act.grade}
                           </span>
@@ -1058,6 +1160,11 @@ export function EducaStudio({
                           {act.title}
                         </h4>
 
+                        {(act as any).review_status === 'devolvida' && (act as any).review_comments && (
+                          <p className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                            Orientação do Pedagógico: {(act as any).review_comments}
+                          </p>
+                        )}
                         <div className="flex items-center gap-4 text-[10px] text-[var(--text-muted)] flex-wrap">
                           <span>{act.question_count || 4} Questões</span>
                           <span>•</span>
@@ -1205,6 +1312,21 @@ export function EducaStudio({
           >
             <CloudUpload className="w-4 h-4" />
             <span>{isSaving ? 'Salvando...' : 'Publicar'}</span>
+          </button>
+
+          {/* Enviar ao Pedagógico (análise da coordenação) */}
+          <button
+            type="button"
+            disabled={isSaving || isSendingReview}
+            onClick={() => {
+              setReviewError(null);
+              setReviewModalOpen(true);
+            }}
+            className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--accent)] bg-[var(--bg-card)] px-4 text-[13px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-50 cursor-pointer"
+            title="Enviar esta atividade para a análise do Pedagógico"
+          >
+            <Send className="w-4 h-4" />
+            <span>Enviar ao pedagógico</span>
           </button>
 
           {/* Export Dropdown */}

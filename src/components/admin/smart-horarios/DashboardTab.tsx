@@ -1,218 +1,275 @@
-import React from 'react';
-import { SmartClass, SmartTeacher, SmartSubject, SmartRoom } from './types';
-import { Users, GraduationCap, BookOpen, Warehouse, Percent, Shield, AlertTriangle, CheckCircle, ArrowRight, Zap, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, CheckCircle2, ChevronDown, ChevronUp, FileText, Megaphone, RefreshCw } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { TeacherWeeklyGrid } from './professor/TeacherWeeklyGrid';
+import { Alert, Badge, Button, Card, CardHeader, EmptyState, Modal, Skeleton, cx } from './ui/kit';
 
 interface DashboardTabProps {
-  classes: SmartClass[];
-  teachers: SmartTeacher[];
-  subjects: SmartSubject[];
-  rooms: SmartRoom[];
-  status: 'Não iniciado' | 'Em configuração' | 'Gerando' | 'Publicado';
-  setStatus: (s: any) => void;
-  onNavigateToStep: (step: string) => void;
-  selectedTurno: string;
+  teacherName?: string;
+  teacherId?: string;
+  teacherSubject?: string;
+  counts?: {
+    lessons: number;
+    students: number;
+    diarios: number;
+    announcements: number;
+    unreadNotifications: number;
+  };
+  onSelectClass?: (classId: string) => void;
+  classes?: Record<string, any> | any[];
+  selectedClass?: string;
+  onLogout?: () => void;
 }
 
-export function DashboardTab({
-  classes,
-  teachers,
-  subjects,
-  rooms,
-  status,
-  setStatus,
-  onNavigateToStep,
-  selectedTurno,
-}: DashboardTabProps) {
-  const getStatusColor = (s: string) => {
-    switch (s) {
-      case 'Não iniciado': return 'text-slate-500 bg-slate-950 border-slate-800';
-      case 'Em configuração': return 'text-blue-400 bg-blue-950/20 border-blue-900/45 animate-pulse';
-      case 'Gerando': return 'text-purple-400 bg-purple-950/20 border-purple-900/45 animate-pulse';
-      case 'Publicado': return 'text-green-400 bg-green-950/20 border-green-900/45';
-      default: return 'text-slate-400 bg-slate-950 border-slate-800';
+interface StaffNotice {
+  id: string;
+  title: string;
+  content: string;
+  category?: string | null;
+  priority?: string | null;
+  sender_name?: string | null;
+  sender_role?: string | null;
+  sent: string;
+  requires_ack: boolean;
+  is_read: boolean;
+  is_signed: boolean;
+  attachment_url?: string | null;
+  attachments: { name: string; url: string }[];
+}
+
+/** Texto do comunicado sem marcação HTML, mantendo as quebras de linha */
+function plainText(value: string): string {
+  if (!value) return '';
+  if (!/<[a-z][\s\S]*>/i.test(value)) return value;
+  const withBreaks = value.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+  const doc = new DOMParser().parseFromString(withBreaks, 'text/html');
+  return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const isUrgent = (n: StaffNotice) => /urgent|alta|high|critic|crític/i.test(`${n.priority || ''} ${n.category || ''}`);
+
+function formatWhen(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay
+    ? `Hoje, ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+    : d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+}
+
+function StaffNoticesCard() {
+  const [items, setItems] = useState<StaffNotice[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [acking, setAcking] = useState(false);
+  const [ackError, setAckError] = useState<string | null>(null);
+
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    const { data, error: err } = await supabase.rpc('classium_my_staff_communications', { p_limit: 50 });
+    if (err || !data?.success) {
+      const m = (err?.message || '').toLowerCase();
+      setError(
+        m.includes('classium_my_staff_communications') || m.includes('could not find the function')
+          ? 'Os comunicados da escola ainda não estão disponíveis aqui. Avise a secretaria.'
+          : data?.error || 'Não foi possível carregar os comunicados.',
+      );
+    } else {
+      setError(null);
+      setItems(Array.isArray(data.items) ? data.items : []);
     }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    load();
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let alive = true;
+    supabase.auth.getUser().then(({ data }) => {
+      const uid = data?.user?.id;
+      if (!alive || !uid) return;
+      channel = supabase
+        .channel(`docente-comunicados-${uid}`)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'communication_recipients', filter: `profile_id=eq.${uid}` }, () => load(true))
+        .subscribe();
+    });
+    const onFocus = () => load(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      alive = false;
+      window.removeEventListener('focus', onFocus);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [load]);
+
+  const unread = items.filter((n) => !n.is_read).length;
+  const pendingAck = items.filter((n) => n.requires_ack && !n.is_signed).length;
+  const shown = expanded ? items : items.slice(0, 4);
+  const current = useMemo(() => items.find((n) => n.id === openId) || null, [items, openId]);
+
+  const mark = useCallback(async (id: string, signed: boolean) => {
+    const { data, error: err } = await supabase.rpc('classium_staff_communication_mark', { p_communication_id: id, p_signed: signed });
+    if (err || !data?.success) return data?.error || 'Não foi possível confirmar. Tente de novo.';
+    setItems((list) => list.map((n) => (n.id === id ? { ...n, is_read: true, is_signed: n.is_signed || signed } : n)));
+    return null;
+  }, []);
+
+  const openNotice = (n: StaffNotice) => {
+    setOpenId(n.id);
+    setAckError(null);
+    if (!n.is_read) mark(n.id, false);
   };
 
-  const statusList = ['Não iniciado', 'Em configuração', 'Gerando', 'Publicado'] as const;
+  const confirmAck = async () => {
+    if (!current) return;
+    setAcking(true);
+    setAckError(null);
+    const err = await mark(current.id, true);
+    setAcking(false);
+    if (err) setAckError(err);
+  };
 
-  const isTodos = selectedTurno === 'Todos';
-  const totalTeachers = isTodos ? 42 : teachers.length;
-  const totalClasses = isTodos ? 31 : classes.length;
-  const totalSubjects = isTodos ? 15 : subjects.length;
-  const totalRooms = isTodos ? 28 : rooms.length;
+  const attachments = current
+    ? [...current.attachments, ...(current.attachment_url && !current.attachments.some((a) => a.url === current.attachment_url) ? [{ name: 'Anexo', url: current.attachment_url }] : [])]
+    : [];
 
   return (
-    <div className="space-y-6">
-      {/* Upper overview status & setup steps info */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
-        
-        {/* Module Status Card */}
-        <div className="md:col-span-6 bg-slate-900/40 border border-slate-800 p-6 rounded-3xl flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
-            <span className="text-[10px] text-slate-500 uppercase tracking-widest font-mono font-bold block">Status Atual do Processo</span>
-            <div className="flex items-center gap-3">
-              <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border ${getStatusColor(status)}`}>
-                <span className="w-2 h-2 rounded-full bg-current"></span>
-                {status}
-              </span>
-              <span className="text-xs text-slate-400">Ano Letivo: 2026</span>
-            </div>
-            <p className="text-xs text-slate-400 pt-1 leading-relaxed">
-              O módulo <strong>Smart Horários</strong> orquestra de forma automática toda a logística semanal de professores, disciplinas, salas e restrições operacionais usando IA avançada.
-            </p>
-          </div>
+    <Card>
+      <CardHeader
+        icon={Megaphone}
+        title="Comunicados da escola"
+        subtitle={
+          loading
+            ? 'Carregando…'
+            : items.length === 0
+              ? 'Avisos enviados pela gestão para a equipe'
+              : [unread ? `${unread} não lido(s)` : 'Tudo lido', pendingAck ? `${pendingAck} aguardando sua ciência` : ''].filter(Boolean).join(' · ')
+        }
+        action={
+          <button
+            type="button"
+            aria-label="Atualizar comunicados"
+            onClick={() => load()}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--text-heading)]"
+          >
+            <RefreshCw className={cx('h-4 w-4', loading && 'animate-spin')} />
+          </button>
+        }
+      />
 
-          <div className="space-y-2.5 pt-3 border-t border-slate-800/40">
-            <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold block">Simular Status do Processo:</span>
-            <div className="flex flex-wrap gap-1.5">
-              {statusList.map(s => (
+      {loading && items.length === 0 ? (
+        <div className="space-y-2">
+          <Skeleton className="h-16" />
+          <Skeleton className="h-16" />
+        </div>
+      ) : error ? (
+        <Alert tone="warning">{error}</Alert>
+      ) : items.length === 0 ? (
+        <EmptyState compact icon={Bell} title="Nenhum comunicado por enquanto" text="Quando a escola enviar um aviso para a equipe, ele aparece aqui." />
+      ) : (
+        <>
+          <ul className="space-y-2">
+            {shown.map((n) => (
+              <li key={n.id}>
                 <button
-                  key={s}
-                  onClick={() => setStatus(s)}
-                  className={`px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase transition-all ${
-                    status === s
-                      ? 'bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-lg shadow-blue-500/10'
-                      : 'bg-slate-950 border border-slate-850 hover:bg-slate-900 text-slate-400'
-                  }`}
+                  type="button"
+                  onClick={() => openNotice(n)}
+                  className={cx(
+                    'flex w-full items-start gap-3 rounded-2xl border px-4 py-3 text-left transition-colors hover:border-[var(--accent)]',
+                    n.is_read ? 'border-[var(--border)] bg-[var(--bg-card)]' : 'border-transparent bg-[var(--accent-soft)]',
+                  )}
                 >
-                  {s}
+                  <span
+                    aria-hidden
+                    className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ background: n.is_read ? 'transparent' : isUrgent(n) ? '#D92D20' : 'var(--accent)' }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className={cx('truncate text-[14px] text-[var(--text-heading)]', n.is_read ? 'font-medium' : 'font-semibold')}>{n.title}</span>
+                      {isUrgent(n) && <Badge tone="danger">Urgente</Badge>}
+                      {n.requires_ack && (n.is_signed ? <Badge tone="success">Ciente</Badge> : <Badge tone="warning">Pede ciência</Badge>)}
+                    </span>
+                    <span className="mt-0.5 line-clamp-1 block text-[13px] text-[var(--text-muted)]">{plainText(n.content)}</span>
+                  </span>
+                  <span className="shrink-0 text-[12px] text-[var(--text-muted)]">{formatWhen(n.sent)}</span>
                 </button>
-              ))}
+              </li>
+            ))}
+          </ul>
+          {items.length > 4 && (
+            <div className="mt-3 flex justify-center">
+              <Button size="sm" variant="ghost" icon={expanded ? ChevronUp : ChevronDown} onClick={() => setExpanded((v) => !v)}>
+                {expanded ? 'Mostrar menos' : `Ver todos (${items.length})`}
+              </Button>
             </div>
-          </div>
-        </div>
+          )}
+        </>
+      )}
 
-        {/* Quick Setup Progression Checklist */}
-        <div className="md:col-span-6 bg-slate-900/40 border border-slate-800 p-6 rounded-3xl space-y-4">
-          <h4 className="font-serif text-sm font-bold text-white flex items-center gap-2">
-            <Zap className="w-4 h-4 text-[#D4AF37]" /> Progresso em 5 Etapas
-          </h4>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            <button 
-              onClick={() => onNavigateToStep('configuracao')} 
-              className="p-3 bg-slate-950/40 hover:bg-slate-950 border border-slate-850 rounded-2xl text-left flex items-center justify-between group transition-all"
-            >
-              <div className="space-y-0.5">
-                <span className="text-[9px] text-slate-500 uppercase font-mono font-bold block">Etapa 1</span>
-                <span className="text-white font-semibold group-hover:text-[#D4AF37] transition-colors">1. Configuração</span>
+      <Modal
+        open={!!current}
+        onClose={() => setOpenId(null)}
+        size="lg"
+        title={current?.title || ''}
+        subtitle={current ? [current.sender_name, current.sender_role, formatWhen(current.sent)].filter(Boolean).join(' · ') : ''}
+        footer={
+          current && (
+            <>
+              <Button variant="secondary" onClick={() => setOpenId(null)}>
+                Fechar
+              </Button>
+              {current.requires_ack &&
+                (current.is_signed ? (
+                  <Button variant="secondary" icon={CheckCircle2} disabled>
+                    Ciência confirmada
+                  </Button>
+                ) : (
+                  <Button icon={CheckCircle2} loading={acking} onClick={confirmAck}>
+                    Estou ciente
+                  </Button>
+                ))}
+            </>
+          )
+        }
+      >
+        {current && (
+          <div className="space-y-4">
+            {ackError && <Alert tone="danger">{ackError}</Alert>}
+            <p className="whitespace-pre-line text-[15px] leading-relaxed text-[var(--text-body)]">{plainText(current.content) || 'Sem texto.'}</p>
+            {attachments.length > 0 && (
+              <div className="space-y-2 border-t border-[var(--border)] pt-4">
+                <p className="text-[13px] font-semibold text-[var(--text-heading)]">Anexos</p>
+                {attachments.map((a, i) => (
+                  <a
+                    key={`${a.url}-${i}`}
+                    href={a.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-[14px] text-[var(--text-heading)] hover:border-[var(--accent)]"
+                  >
+                    <FileText className="h-4 w-4 text-[var(--accent)]" />
+                    <span className="truncate">{a.name || 'Arquivo'}</span>
+                  </a>
+                ))}
               </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-all" />
-            </button>
-
-            <button 
-              onClick={() => onNavigateToStep('turmas')} 
-              className="p-3 bg-slate-950/40 hover:bg-slate-950 border border-slate-850 rounded-2xl text-left flex items-center justify-between group transition-all"
-            >
-              <div className="space-y-0.5">
-                <span className="text-[9px] text-slate-500 uppercase font-mono font-bold block">Etapa 2</span>
-                <span className="text-white font-semibold group-hover:text-[#D4AF37] transition-colors">2. Cadastro</span>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-all" />
-            </button>
-
-            <button 
-              onClick={() => onNavigateToStep('restricoes')} 
-              className="p-3 bg-slate-950/40 hover:bg-slate-950 border border-slate-850 rounded-2xl text-left flex items-center justify-between group transition-all"
-            >
-              <div className="space-y-0.5">
-                <span className="text-[9px] text-slate-500 uppercase font-mono font-bold block">Etapa 3</span>
-                <span className="text-white font-semibold group-hover:text-[#D4AF37] transition-colors">3. Restrições</span>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-all" />
-            </button>
-
-            <button 
-              onClick={() => onNavigateToStep('gerador-ia')} 
-              className="p-3 bg-slate-950/40 hover:bg-slate-950 border border-slate-850 rounded-2xl text-left flex items-center justify-between group transition-all"
-            >
-              <div className="space-y-0.5">
-                <span className="text-[9px] text-slate-500 uppercase font-mono font-bold block">Etapa 4</span>
-                <span className="text-white font-semibold group-hover:text-[#D4AF37] transition-colors">4. Gerar Horário IA</span>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-all" />
-            </button>
-
-            <button 
-              onClick={() => onNavigateToStep('publicacao')} 
-              className="p-3 bg-slate-950/40 hover:bg-slate-950 border border-slate-850 rounded-2xl text-left flex items-center justify-between group transition-all sm:col-span-2"
-            >
-              <div className="space-y-0.5">
-                <span className="text-[9px] text-slate-500 uppercase font-mono font-bold block">Etapa 5</span>
-                <span className="text-white font-semibold group-hover:text-[#D4AF37] transition-colors">5. Publicar Grade</span>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-all" />
-            </button>
+            )}
           </div>
-        </div>
-      </div>
+        )}
+      </Modal>
+    </Card>
+  );
+}
 
-      {/* Highlights metrics cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <div className="bg-slate-900/40 border border-slate-800 p-4.5 rounded-2xl space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase font-mono">Professores</span>
-            <Users className="w-4 h-4 text-blue-400" />
-          </div>
-          <p className="text-2xl font-serif font-semibold text-white">{totalTeachers}</p>
-          <span className="text-[9px] text-slate-500 block">{isTodos ? 'Corpo docente ativo' : `Ativos no ${selectedTurno}`}</span>
-        </div>
-
-        <div className="bg-slate-900/40 border border-slate-800 p-4.5 rounded-2xl space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase font-mono">Turmas</span>
-            <GraduationCap className="w-4 h-4 text-green-400" />
-          </div>
-          <p className="text-2xl font-serif font-semibold text-white">{totalClasses}</p>
-          <span className="text-[9px] text-slate-500 block">{isTodos ? 'Turmas cadastradas' : `Turmas do ${selectedTurno}`}</span>
-        </div>
-
-        <div className="bg-slate-900/40 border border-slate-800 p-4.5 rounded-2xl space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase font-mono">Disciplinas</span>
-            <BookOpen className="w-4 h-4 text-[#D4AF37]" />
-          </div>
-          <p className="text-2xl font-serif font-semibold text-white">{totalSubjects}</p>
-          <span className="text-[9px] text-slate-500 block">{isTodos ? 'Grade curricular ativa' : `Disciplinas do ${selectedTurno}`}</span>
-        </div>
-
-        <div className="bg-slate-900/40 border border-slate-800 p-4.5 rounded-2xl space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase font-mono">Salas Físicas</span>
-            <Warehouse className="w-4 h-4 text-purple-400" />
-          </div>
-          <p className="text-2xl font-serif font-semibold text-white">{totalRooms}</p>
-          <span className="text-[9px] text-slate-500 block">{isTodos ? 'Espaços disponíveis' : `Salas do ${selectedTurno}`}</span>
-        </div>
-
-        <div className="bg-slate-900/40 border border-slate-800 p-4.5 rounded-2xl space-y-1 col-span-2 md:col-span-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-slate-400 font-bold uppercase font-mono">Carga Horária</span>
-            <Percent className="w-4 h-4 text-pink-400" />
-          </div>
-          <p className="text-2xl font-serif font-semibold text-white">100%</p>
-          <span className="text-[9px] text-slate-500 block">Aulas distribuídas</span>
-        </div>
-      </div>
-
-      {/* Integration highlight banner */}
-      <div className="p-5 bg-gradient-to-r from-blue-900/10 to-indigo-900/10 border border-blue-900/20 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div className="space-y-1 max-w-xl text-xs">
-          <h4 className="font-bold text-white flex items-center gap-2">
-            <Shield className="w-4.5 h-4.5 text-blue-400" />
-            Integração Omnichannel com o Ecossistema ERP Classium
-          </h4>
-          <p className="text-slate-400">
-            A publicação de um novo horário notifica instantaneamente os professores em seus painéis, os pais/estudantes via aplicativo da família, e sincroniza os diários de classe digitais sem retrabalho.
-          </p>
-        </div>
-        <button 
-          onClick={() => onNavigateToStep('publicacao')}
-          className="px-4 py-2 bg-slate-900 hover:bg-slate-850 text-slate-300 hover:text-white rounded-xl text-xs font-bold border border-slate-800 shrink-0 transition-all"
-        >
-          Visualizar Painel Integrado
-        </button>
-      </div>
+// Início do Portal Docente (visual claro do sistema): comunicados da escola + grade semanal oficial
+export function DashboardTab({ onSelectClass }: DashboardTabProps) {
+  return (
+    <div className="space-y-6 animate-fade-in text-left">
+      <TeacherWeeklyGrid onSelectClass={onSelectClass} />
+      <StaffNoticesCard />
     </div>
   );
 }

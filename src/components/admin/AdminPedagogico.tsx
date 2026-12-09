@@ -3,7 +3,6 @@ import { supabase } from '../../lib/supabase';
 import { PedagogaReportsCenter } from './PedagogaReportsCenter';
 import { pedagogicalReportsService } from '../../services/reports/pedagogicalReports.service';
 import { activitiesService, ActivityRecord } from '../../services/activities/activities.service';
-import { exportToWord, exportToPDF } from '../studio/ExportManager';
 import { RealtimeService } from '../../services/RealtimeService';
 import { TeacherSubstitutionsTab, SubstitutionBoard } from './TeacherSubstitutionsTab';
 import { teacherSubstitutionsService } from '../../services/schedule/teacherSubstitutionsService';
@@ -21,6 +20,7 @@ import { CategoryCard } from '../common/CategoryCard';
 import { SyncStatusBar } from '../common/SyncStatusBar';
 import { PedagogicalAbsenceRadarTab } from './PedagogicalAbsenceRadarTab';
 import { RadarDisciplinarTab } from './RadarDisciplinarTab';
+import { AtividadesProvasTab } from './AtividadesProvasTab';
 import { isUuid, resolveOrgId } from '../../services/tenant';
 
 export interface DisciplinaryStudent {
@@ -152,9 +152,6 @@ export function AdminPedagogico({ organizationId, schoolInfo, currentUser, profi
   // DADOS DE ATIVIDADES PEDAGÓGICAS (CLASSIUM STUDIO)
   const [activitiesList, setActivitiesList] = useState<ActivityRecord[]>([]);
   const [loadingActivities, setLoadingActivities] = useState<boolean>(false);
-  const [activityFilter, setActivityFilter] = useState({ search: '', status: 'all', subject: 'all' });
-  const [selectedActivityPreview, setSelectedActivityPreview] = useState<ActivityRecord | null>(null);
-  const [previewAnswerKey, setPreviewAnswerKey] = useState<boolean>(true);
 
   // Relógio do Sistema em Tempo Real
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
@@ -499,7 +496,7 @@ export function AdminPedagogico({ organizationId, schoolInfo, currentUser, profi
             id: 'atividades',
             label: 'Atividades e Provas',
             icon: BookOpen,
-            badge: activitiesList.length > 0 ? `${activitiesList.length} Cadastradas` : null,
+            badge: activitiesList.filter((a: any) => a.review_status === 'enviada').length > 0 ? `${activitiesList.filter((a: any) => a.review_status === 'enviada').length} para analisar` : null,
             badgeColor: 'bg-[var(--accent-soft)] text-[var(--text-heading)] border-[var(--border)]'
           },
           {
@@ -560,12 +557,12 @@ export function AdminPedagogico({ organizationId, schoolInfo, currentUser, profi
 
             <CategoryCard
               title="Atividades e Provas"
-              description="Repositório institucional de atividades geradas no Classium Studio com alinhamento BNCC e exportação."
+              description="Atividades e provas enviadas pelos professores para análise, aprovação ou ajustes."
               tag="CLASSIUM STUDIO"
               icon={BookOpen}
               categoryColor="indigo"
               metricLabel="Atividades cadastradas"
-              statusBadge={`${activitiesList.filter(a => a.status === 'published').length} Publicadas • ${activitiesList.filter(a => a.status === 'draft').length} Rascunhos`}
+              statusBadge={`${activitiesList.filter((a: any) => a.review_status === 'enviada').length} aguardando análise • ${activitiesList.filter((a: any) => a.review_status === 'aprovada').length} aprovadas`}
               onClick={() => setActiveTab('atividades')}
               showChevron
             />
@@ -663,406 +660,8 @@ export function AdminPedagogico({ organizationId, schoolInfo, currentUser, profi
         />
       )}
 
-      {/* ========================================================= */}
-      {/* ABA 4:  BANCO DE ATIVIDADES & PROVAS (CLASSIUM STUDIO)  */}
-      {/* ========================================================= */}
-      {activeTab === 'atividades' && (
-        <div className="space-y-6 animate-fade-in text-left">
-          
-          {/* CARDS DE RESUMO DE ATIVIDADES */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-3">
-              <div className="p-3 bg-[var(--accent-soft)] text-[var(--accent)] rounded-xl border border-[var(--border)]">
-                <BookOpen className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">Total de Atividades</span>
-                <span className="text-xl font-bold font-mono text-[var(--text-heading)]">{activitiesList.length}</span>
-              </div>
-            </div>
-
-            <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-3">
-              <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl border border-emerald-100">
-                <CheckCircle2 className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">Publicadas & Ativas</span>
-                <span className="text-xl font-bold font-mono text-emerald-800">
-                  {activitiesList.filter(a => a.status === 'published').length}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-3">
-              <div className="p-3 bg-amber-50 text-amber-700 rounded-xl border border-amber-100">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">Rascunhos em Edição</span>
-                <span className="text-xl font-bold font-mono text-amber-800">
-                  {activitiesList.filter(a => a.status === 'draft').length}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-3">
-              <div className="p-3 bg-[var(--accent-soft)] text-[var(--accent)] rounded-xl border border-[var(--border)]">
-                <Layers className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] block">Disciplinas Cobertas</span>
-                <span className="text-xl font-bold font-mono text-[var(--text-heading)]">
-                  {new Set(activitiesList.map(a => a.subject).filter(Boolean)).size}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* BARRA DE BUSCA E FILTROS */}
-          <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] shadow-sm flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[240px]">
-              <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Buscar por título, tema, disciplina ou código BNCC..."
-                value={activityFilter.search}
-                onChange={(e) => setActivityFilter(prev => ({ ...prev, search: e.target.value }))}
-                className="w-full pl-9 pr-3 py-1.5 bg-[var(--bg-card-alt)] border border-[var(--border)] rounded-xl text-xs text-[var(--text-heading)] placeholder-slate-400 outline-none focus:border-[var(--accent)] focus:bg-[var(--bg-card)]"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Status:</span>
-              {(['all', 'published', 'draft'] as const).map(st => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setActivityFilter(prev => ({ ...prev, status: st }))}
-                  className={`px-3 py-1 rounded-xl text-[11px] font-bold uppercase transition-all cursor-pointer ${
-                    activityFilter.status === st
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
-                      : 'bg-[var(--bg-card-alt)] text-[var(--text-body)] hover:bg-[var(--bg-card-alt)]'
-                  }`}
-                >
-                  {st === 'all' ? 'Todas' : st === 'published' ? 'Publicadas' : 'Rascunhos'}
-                </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => loadPedagogicoData()}
-                className="p-1.5 bg-[var(--bg-card-alt)] hover:bg-[var(--bg-card-alt)] text-[var(--text-body)] rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ml-2"
-                title="Atualizar lista"
-              >
-                <RefreshCw className={`w-4 h-4 ${loadingActivities ? 'animate-spin text-[var(--accent)]' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          {/* GRID DE ATIVIDADES CADASTRADAS */}
-          {loadingActivities ? (
-            <div className="py-16 text-center text-[var(--text-muted)] space-y-2 bg-[var(--bg-card)] rounded-3xl border border-[var(--border)] shadow-sm">
-              <RefreshCw className="w-7 h-7 animate-spin text-[var(--accent)] mx-auto" />
-              <p className="text-xs font-medium">Carregando atividades...</p>
-            </div>
-          ) : activitiesList.length === 0 ? (
-            <div className="py-16 text-center text-[var(--text-muted)] space-y-3 bg-[var(--bg-card)] rounded-3xl border border-[var(--border)] shadow-sm p-6">
-              <BookOpen className="w-12 h-12 text-[var(--text-body)] mx-auto" />
-              <h4 className="text-sm font-bold text-[var(--text-heading)]">Nenhuma atividade pedagógica localizada</h4>
-              <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-                As atividades geradas pelos docentes no Portal Docente (Classium Studio) aparecem aqui automaticamente para acompanhamento pedagógico institucional.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {activitiesList
-                .filter(act => {
-                  const matchSearch = !activityFilter.search ||
-                    act.title.toLowerCase().includes(activityFilter.search.toLowerCase()) ||
-                    act.subject.toLowerCase().includes(activityFilter.search.toLowerCase()) ||
-                    act.topic.toLowerCase().includes(activityFilter.search.toLowerCase()) ||
-                    (act.bncc_code && act.bncc_code.toLowerCase().includes(activityFilter.search.toLowerCase()));
-                  const matchStatus = activityFilter.status === 'all' || act.status === activityFilter.status;
-                  return matchSearch && matchStatus;
-                })
-                .map(act => (
-                  <div
-                    key={act.id}
-                    className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between space-y-4 text-left"
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider border ${
-                          act.status === 'published'
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-amber-50 text-amber-800 border-amber-200'
-                        }`}>
-                          {act.status === 'published' ? ' Publicada' : ' Rascunho'}
-                        </span>
-                        <span className="text-[10px] font-bold text-[var(--accent)] bg-[var(--accent-soft)] px-2 py-0.5 rounded-md border border-[var(--border)]">
-                          {act.subject}
-                        </span>
-                        <span className="text-[10px] text-[var(--text-body)] bg-[var(--bg-card-alt)] px-2 py-0.5 rounded-md">
-                          {act.grade}
-                        </span>
-                      </div>
-
-                      <h4 className="text-sm font-serif font-bold text-[var(--text-heading)] leading-snug">
-                        {act.title}
-                      </h4>
-
-                      {act.topic && (
-                        <p className="text-xs text-[var(--text-body)] line-clamp-2 leading-relaxed">
-                          <strong>Tema:</strong> {act.topic}
-                        </p>
-                      )}
-
-                      <div className="flex items-center gap-2 flex-wrap text-[10px] text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
-                        {act.bncc_code && (
-                          <span className="font-mono bg-[var(--bg-card-alt)] text-[var(--text-body)] px-1.5 py-0.5 rounded font-bold">
-                            {act.bncc_code}
-                          </span>
-                        )}
-                        <span>•</span>
-                        <span>{act.question_count || 4} Questões</span>
-                        <span>•</span>
-                        <span>{act.difficulty || 'Médio'}</span>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2">
-                      <span className="text-[9px] text-[var(--text-muted)]">
-                        {new Date(act.updated_at).toLocaleDateString('pt-BR')}
-                      </span>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (act.document_payload) {
-                              exportToWord(act.document_payload, true);
-                            } else {
-                              alert('Payload estruturado indisponível para exportação direta.');
-                            }
-                          }}
-                          className="p-1.5 text-[var(--text-body)] hover:text-[var(--accent)] hover:bg-[var(--accent-soft)] rounded-lg transition-colors cursor-pointer"
-                          title="Exportar documento Word (.docx)"
-                        >
-                          <FileText className="w-4 h-4" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setSelectedActivityPreview(act)}
-                          className="px-3 py-1.5 bg-[var(--accent)] hover:bg-[var(--accent)] text-[var(--accent-fg)] rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-sm"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Inspecionar</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          )}
-
-          {/* MODAL DE INSPEÇÃO & VISUALIZAÇÃO DETALHADA DA ATIVIDADE */}
-          {selectedActivityPreview && (
-            <div className="fixed inset-0 z-50 bg-[var(--bg-card-alt)] backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in no-print">
-              <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-[0_24px_60px_-34px_rgba(16,24,40,0.35)] overflow-hidden text-left">
-                {/* Modal Header */}
-                <div className="p-5 border-b border-[var(--border)] bg-[var(--bg-card-alt)] flex items-center justify-between">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider border ${
-                        selectedActivityPreview.status === 'published'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-amber-50 text-amber-800 border-amber-200'
-                      }`}>
-                        {selectedActivityPreview.status === 'published' ? ' Publicada' : ' Rascunho'}
-                      </span>
-                      <span className="text-[10px] font-bold text-[var(--text-heading)] bg-[var(--accent-soft)] px-2 py-0.5 rounded-md">
-                        {selectedActivityPreview.subject} • {selectedActivityPreview.grade}
-                      </span>
-                      {selectedActivityPreview.bncc_code && (
-                        <span className="text-[10px] font-mono bg-[var(--bg-card-alt)] text-[var(--text-heading)] px-2 py-0.5 rounded font-bold">
-                          BNCC: {selectedActivityPreview.bncc_code}
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="font-serif text-lg font-bold text-[var(--text-heading)] leading-snug">
-                      {selectedActivityPreview.title}
-                    </h3>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedActivityPreview(null)}
-                    className="p-2 text-[var(--text-muted)] hover:text-[var(--text-body)] hover:bg-[var(--bg-card-alt)] rounded-xl cursor-pointer"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {/* Sub-header Controls */}
-                <div className="p-3.5 bg-[var(--bg-card-alt)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-3">
-                    <span className="text-[10px] font-bold uppercase text-[var(--text-body)]">Visualização:</span>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewAnswerKey(true)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        previewAnswerKey
-                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
-                          : 'bg-[var(--bg-card)] text-[var(--text-body)] hover:bg-[var(--bg-card-alt)]'
-                      }`}
-                    >
-                      Modo Gestor / Docente (com Gabarito)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewAnswerKey(false)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        !previewAnswerKey
-                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
-                          : 'bg-[var(--bg-card)] text-[var(--text-body)] hover:bg-[var(--bg-card-alt)]'
-                      }`}
-                    >
-                      Modo Aluno (Gabarito Oculto)
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedActivityPreview.document_payload) {
-                          exportToWord(selectedActivityPreview.document_payload, previewAnswerKey);
-                        } else {
-                          alert('Payload não estruturado.');
-                        }
-                      }}
-                      className="px-3 py-1.5 bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-card-alt)] text-[var(--text-heading)] rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      <span>Baixar Word (.docx)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="px-3 py-1.5 bg-[var(--accent)] hover:bg-[var(--accent)] text-[var(--accent-fg)] rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Imprimir / PDF</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Document Body Inspector */}
-                <div className="p-6 overflow-y-auto max-h-[65vh] space-y-6 custom-scrollbar bg-[var(--bg-card-alt)]">
-                  {/* Institutional Header Mockup */}
-                  <div className="p-4 bg-[var(--bg-card)] border-2 border-[var(--border)] rounded-xl space-y-2 text-xs">
-                    <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
-                      <div className="font-bold uppercase tracking-wider text-[var(--text-heading)]">
-                        {selectedActivityPreview.header_data?.schoolName || "Colégio Modelo de Educação Integral"}
-                      </div>
-                      <div className="text-[10px] font-mono text-[var(--text-body)]">
-                        Data: {new Date(selectedActivityPreview.created_at).toLocaleDateString('pt-BR')}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] text-[var(--text-heading)]">
-                      <div><strong>Disciplina:</strong> {selectedActivityPreview.subject}</div>
-                      <div><strong>Ano/Turma:</strong> {selectedActivityPreview.grade}</div>
-                      <div><strong>Dificuldade:</strong> {selectedActivityPreview.difficulty}</div>
-                      <div><strong>Tempo Estimado:</strong> {selectedActivityPreview.estimated_time_minutes || 45} min</div>
-                    </div>
-                  </div>
-
-                  {/* Instructions */}
-                  {selectedActivityPreview.instructions && (
-                    <div className="p-3 bg-[var(--accent-soft)] border border-[var(--border)] rounded-xl text-xs text-[var(--text-heading)] font-medium">
-                      <strong>Instruções Pedagógicas:</strong> {selectedActivityPreview.instructions}
-                    </div>
-                  )}
-
-                  {/* Questions List */}
-                  <div className="space-y-4">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-body)]">
-                      Questões & Itens Avaliativos ({selectedActivityPreview.question_count || selectedActivityPreview.document_payload?.questions?.length || 4} itens)
-                    </h4>
-
-                    {selectedActivityPreview.document_payload?.questions ? (
-                      selectedActivityPreview.document_payload.questions.map((q, idx) => (
-                        <div key={idx} className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] space-y-2.5 shadow-sm">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold text-[var(--text-heading)]">
-                              Questão {idx + 1} • <span className="font-normal text-[var(--text-body)]">{q.type}</span>
-                            </span>
-                            <span className="text-[10px] bg-[var(--bg-card-alt)] text-[var(--text-body)] px-2 py-0.5 rounded font-mono">
-                              Nível: {q.difficulty || selectedActivityPreview.difficulty}
-                            </span>
-                          </div>
-
-                          <p className="text-xs text-[var(--text-heading)] font-medium leading-relaxed">
-                            {q.text}
-                          </p>
-
-                          {q.imageUrl && (
-                            <div className="my-2 p-2 bg-[var(--bg-card-alt)] border border-[var(--border)] rounded-xl max-w-sm">
-                              <img src={q.imageUrl} alt="Ilustração" className="rounded-lg max-h-40 w-auto mx-auto object-cover" />
-                              {q.imageCaption && (
-                                <p className="text-[10px] text-[var(--text-muted)] text-center italic mt-1">{q.imageCaption}</p>
-                              )}
-                            </div>
-                          )}
-
-                          {q.options && q.options.length > 0 && (
-                            <div className="grid grid-cols-1 gap-1.5 pl-2 my-2 text-xs">
-                              {q.options.map((opt, oIdx) => (
-                                <div key={oIdx} className="flex items-center gap-2 text-[var(--text-body)]">
-                                  <span className="w-5 h-5 rounded-full border border-[var(--border)] bg-[var(--bg-card-alt)] text-[10px] font-bold flex items-center justify-center shrink-0 font-mono">
-                                    {String.fromCharCode(65 + oIdx)}
-                                  </span>
-                                  <span>{opt}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {previewAnswerKey && q.answer && (
-                            <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-900 text-[11px] font-mono mt-2">
-                              <strong className="block text-emerald-950 uppercase text-[9px]">Gabarito de Referência / Critério Avaliativo:</strong>
-                              {q.answer}
-                            </div>
-                          )}
-                        </div>
-                      ))
-                    ) : (
-                      <div className="p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] text-xs text-[var(--text-body)]">
-                        {selectedActivityPreview.context || "Questões estruturadas na base de dados."}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Modal Footer */}
-                <div className="p-4 bg-[var(--bg-card-alt)] border-t border-[var(--border)] flex justify-between items-center text-xs text-[var(--text-body)]">
-                  <span className="text-[11px]">ID da Atividade: <code className="font-mono text-[var(--text-heading)]">{selectedActivityPreview.id}</code></span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedActivityPreview(null)}
-                    className="px-4 py-2 bg-[var(--bg-card)] hover:bg-[var(--bg-card-alt)] text-[var(--text-heading)] font-bold rounded-xl text-xs cursor-pointer shadow-sm"
-                  >
-                    Fechar Visualização
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-        </div>
-      )}
+      {/* ABA 4: ATIVIDADES E PROVAS — enviadas pelos professores para análise */}
+      {activeTab === 'atividades' && <AtividadesProvasTab organizationId={activeOrgId} />}
 
       {/* FOOTER INFORMATIVO MULTI-TENANT */}
       <SyncStatusBar

@@ -16,7 +16,7 @@ import { FamilyDashboard } from './components/FamilyDashboard';
 import { ProfessorDashboard } from './components/ProfessorDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { EscolaEscutaAba, moduloDaAba } from './components/escolaEscuta';
-import { AICommandPanel } from './components/AICommandPanel';
+import { PlatformAdminPanel } from './components/platform/PlatformAdminPanel';
 import { AuthProvider } from './auth/AuthProvider';
 import { useAuth } from './hooks/useAuth';
 import { FamilyProvider } from './contexts/FamilyContext';
@@ -188,7 +188,8 @@ function AppContent() {
                 ) : role === 'gestor' || role === 'admin' ? (
                   <AdminDashboard />
                 ) : null)}
-              {mode === 'commands' && role === 'admin' && <AICommandPanel />}
+              {/* Painel Administrativo do Classium (administração da plataforma) */}
+              {mode === 'commands' && role === 'admin' && <PlatformAdminPanel />}
             </main>
           </div>
         </div>

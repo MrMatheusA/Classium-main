@@ -5,6 +5,7 @@ import {
   BookOpen,
   Brain,
   Briefcase,
+  HardHat,
   Building2,
   Bus,
   Calendar,
@@ -90,8 +91,6 @@ export const ADMIN_NAV: NavSection<string>[] = [
     title: 'Secretaria',
     items: [
       { id: 'pessoas', slug: 'estudantes', label: 'Estudantes', icon: Users, description: 'Cadastro, documentos, matrículas e responsáveis.' },
-      { id: 'turmas', slug: 'turmas', label: 'Turmas', icon: GraduationCap, description: 'Turmas do ano, vagas e entregas de numeração, kit e uniforme.' },
-      { id: 'funcionarios', slug: 'funcionarios', label: 'Funcionários', icon: UserCheck, description: 'Equipe da escola, cargos e acesso ao sistema.' },
       { id: 'secretaria-tab', slug: 'secretaria', label: 'Secretaria', icon: ClipboardList, description: 'Requerimentos, transferências e processos.', inSidebar: false },
       { id: 'documentos', slug: 'documentos', label: 'Documentos', icon: FileText, description: 'Históricos, declarações e certidões.', inSidebar: false },
     ],
@@ -127,13 +126,13 @@ export const ADMIN_NAV: NavSection<string>[] = [
   {
     title: 'Rede e gestão',
     items: [
-      { id: 'ia', slug: 'carreira', label: 'Carreira e benefícios', icon: Briefcase, description: 'Planos de carreira, avaliação e capacitação.' },
+      { id: 'ia', slug: 'apoio-infraestrutura', label: 'Apoio e Infraestrutura', icon: HardHat, description: 'Empresas, soluções e serviços para a estrutura da escola.' },
       { id: 'gestao-parceiros', slug: 'parceiros', label: 'Parceiros', icon: Store, description: 'Profissionais e empresas parceiras da escola.' },
       { id: 'financeiro', slug: 'financeiro', label: 'Financeiro', icon: DollarSign, description: 'Mensalidades, cobrança e fluxo de caixa.', inSidebar: false },
       { id: 'comercial', slug: 'comercial', label: 'Comercial', icon: TrendingUp, description: 'Captação de alunos e campanhas de matrícula.', inSidebar: false },
       { id: 'super_ia_center', slug: 'assistente', label: 'Assistente IA', icon: Sparkles, description: 'Materiais e apoio pedagógico com IA.', inSidebar: false },
       { id: 'integration_hub', slug: 'integracoes', label: 'Integrações', icon: Plug, description: 'Catracas e sistemas externos.', inSidebar: false },
-      { id: 'configuracoes', slug: 'configuracoes', label: 'Configurações', icon: Settings2, description: 'Privacidade (LGPD), termos e parâmetros da escola.' },
+      { id: 'configuracoes', slug: 'configuracoes', label: 'Configurações', icon: Settings2, description: 'Privacidade (LGPD), termos e parâmetros da escola.', inSidebar: false },
     ],
   },
 ];
@@ -174,7 +173,7 @@ export const FAMILY_NAV: NavSection<number>[] = [
   {
     title: 'Mais',
     items: [
-      { id: 9, slug: 'especialistas', label: 'Especialistas', icon: Stethoscope, description: 'Profissionais parceiros da escola.' },
+      { id: 9, slug: 'encontrar-especialista', label: 'Encontrar Especialista', icon: Stethoscope, description: 'Profissionais parceiros analisados pelo Classium.' },
       { id: 14, slug: 'configuracoes', label: 'Configurações', icon: Settings2, description: 'Aparência e preferências.' },
     ],
   },
@@ -264,7 +263,7 @@ const MATRIX_ALIASES: Record<string, string[]> = {
   alimentacao: ['alim', 'alimenta'],
   'achados-perdidos': ['achad', 'achado'],
   'portaria-qrcode': ['port', 'portaria', 'acesso'],
-  ia: ['carr', 'carreira'],
+  ia: ['carr', 'carreira', 'apoio', 'infraestrutura'],
   financeiro: ['fin', 'financ'],
   relatorios: ['relat', 'relatór'],
   'radar-rotina': ['radar'],
@@ -273,8 +272,6 @@ const MATRIX_ALIASES: Record<string, string[]> = {
   'ee-diario': ['agenda diária', 'agenda diaria'],
   'ee-participa': ['particip'],
   configuracoes: ['config', 'configur'],
-  turmas: ['turma'],
-  funcionarios: ['funcion', 'equipe'],
 };
 
 export function makeVisibilityCheck(roleMatrix: unknown, isSuperAdmin = false) {
@@ -322,13 +319,6 @@ export const navIntent = {
   },
 };
 
-/** Gestão vê todos os módulos, sem depender da matriz de perfis */
-const FULL_ACCESS_ROLES = new Set(['admin', 'super_admin', 'platform_admin', 'gestor', 'diretor', 'diretora', 'direcao', 'direção']);
-/** Módulos exclusivos do administrador da plataforma */
-const PLATFORM_ONLY = new Set(['gestao-parceiros', 'comercial']);
-
-export const hasFullAdminAccess = (role?: string | null) => FULL_ACCESS_ROLES.has(String(role || '').toLowerCase());
-
 /* ------------------------------------------------------------------ */
 /* Hook: menu do portal atual, já filtrado por permissão               */
 /* ------------------------------------------------------------------ */
@@ -355,9 +345,7 @@ export function usePortalNav() {
   const isAllowed = useMemo(() => {
     if (portal === 'admin') {
       const roleMatrix = permissionMatrix && role ? permissionMatrix[role] : null;
-      const check = makeVisibilityCheck(roleMatrix, hasFullAdminAccess(role));
-      // Parceiros é o painel do administrador da plataforma: gestor da escola não vê
-      return (id: TabId) => (PLATFORM_ONLY.has(String(id)) ? String(role || '').toLowerCase() === 'admin' : check(String(id)));
+      return makeVisibilityCheck(roleMatrix, role === 'admin');
     }
     if (portal === 'family') {
       return (id: TabId) => isFamily || hasPermission(`menu.family.${id}`) || hasPermission('family_access');

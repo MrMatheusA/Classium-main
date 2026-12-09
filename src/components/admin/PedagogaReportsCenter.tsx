@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Download, Edit3, Eye, FileText, MessageSquare, Printer, RefreshCw, RotateCcw, Search, Undo2, User } from 'lucide-react';
+import { CheckCircle2, Clock, Download, Edit3, Eye, FileText, MessageSquare, Printer, RefreshCw, RotateCcw, Search, Trash2, Undo2, User } from 'lucide-react';
 import { pedagogicalReportsService, PedagogicalReportRecord, REPORT_STATUS_LABEL } from '../../services/reports/pedagogicalReports.service';
 import { supabase } from '../../lib/supabase';
 import { resolveOrgId, isUuid } from '../../services/tenant';
 import { sanitizeHtml } from '../../utils/sanitize';
 import { Alert, Badge, Button, Card, EmptyState, Field, Modal, Skeleton, cx, inputCls } from '../ui/kit';
-import { MetricStrip, Segmented } from '../ui/ModuleParts';
+import { ConfirmModal, MetricStrip, Segmented } from '../ui/ModuleParts';
 
 interface PedagogaReportsCenterProps {
   organizationId?: string;
@@ -88,6 +88,9 @@ export function PedagogaReportsCenter({ organizationId }: PedagogaReportsCenterP
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'danger' } | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (!toast) return;
@@ -143,6 +146,47 @@ export function PedagogaReportsCenter({ organizationId }: PedagogaReportsCenterP
         (!q || [r.student_name, r.title, r.teacher_name, r.student_class].some((v) => (v || '').toLowerCase().includes(q))),
     );
   }, [reports, filter, classFilter, search]);
+
+  // seleção para excluir (só o que está visível com os filtros)
+  const shownIds = useMemo(() => shown.map((r) => r.id), [shown]);
+  const allChecked = shownIds.length > 0 && shownIds.every((id) => checked.has(id));
+  const someChecked = shownIds.some((id) => checked.has(id));
+  const toggleCheck = (id: string) =>
+    setChecked((prev) => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const toggleAll = () =>
+    setChecked((prev) => {
+      const n = new Set(prev);
+      if (allChecked) shownIds.forEach((id) => n.delete(id));
+      else shownIds.forEach((id) => n.add(id));
+      return n;
+    });
+  useEffect(() => {
+    setChecked((prev) => {
+      const ids = new Set(reports.map((r) => r.id));
+      const n = new Set(Array.from(prev).filter((id) => ids.has(id)));
+      return n.size === prev.size ? prev : n;
+    });
+  }, [reports]);
+
+  const deleteChecked = async () => {
+    if (!orgId || checked.size === 0) return;
+    setDeleting(true);
+    const { data, error: err } = await supabase.rpc('classium_delete_pedagogical_reports', { p_org: orgId, p_ids: Array.from(checked) });
+    setDeleting(false);
+    if (err || !data?.success) {
+      setToast({ text: data?.error || 'Não foi possível excluir. Nada foi apagado; tente de novo.', tone: 'danger' });
+      return;
+    }
+    setConfirmDelete(false);
+    setChecked(new Set());
+    setToast({ text: `${data.deleted} ${data.deleted === 1 ? 'relatório excluído' : 'relatórios excluídos'}.`, tone: 'success' });
+    load();
+  };
 
   const open = (r: PedagogicalReportRecord) => {
     setSelected(r);
@@ -281,9 +325,41 @@ export function PedagogaReportsCenter({ organizationId }: PedagogaReportsCenterP
         />
       ) : (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-2.5">
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] font-semibold text-[var(--text-heading)]">
+              <input
+                type="checkbox"
+                checked={allChecked}
+                ref={(el) => {
+                  if (el) el.indeterminate = !allChecked && someChecked;
+                }}
+                onChange={toggleAll}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              {checked.size > 0 ? `${checked.size} selecionado(s)` : 'Selecionar todos'}
+            </label>
+            {checked.size > 0 && (
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="ghost" onClick={() => setChecked(new Set())}>
+                  Desmarcar
+                </Button>
+                <Button size="sm" variant="danger" icon={Trash2} onClick={() => setConfirmDelete(true)}>
+                  Excluir selecionados
+                </Button>
+              </div>
+            )}
+          </div>
           {shown.map((r) => (
-            <Card key={r.id}>
+            <Card key={r.id} className={cx(checked.has(r.id) && 'ring-2 ring-[var(--accent)]')}>
               <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                <input
+                  type="checkbox"
+                  aria-label={`Selecionar ${r.title || 'relatório'} de ${r.student_name}`}
+                  checked={checked.has(r.id)}
+                  onChange={() => toggleCheck(r.id)}
+                  className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+                />
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={STATUS_TONE[r.status] || 'neutral'}>{REPORT_STATUS_LABEL[r.status] || r.status}</Badge>
@@ -304,6 +380,7 @@ export function PedagogaReportsCenter({ organizationId }: PedagogaReportsCenterP
                     </p>
                   )}
                 </div>
+                </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
                   <Button size="sm" icon={Eye} onClick={() => open(r)}>
                     {isPending(r.status) ? 'Revisar' : 'Abrir'}
@@ -320,6 +397,17 @@ export function PedagogaReportsCenter({ organizationId }: PedagogaReportsCenterP
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmDelete}
+        onClose={() => !deleting && setConfirmDelete(false)}
+        onConfirm={deleteChecked}
+        loading={deleting}
+        title={`Excluir ${checked.size} ${checked.size === 1 ? 'relatório' : 'relatórios'}?`}
+        confirmLabel="Excluir selecionados"
+      >
+        Os relatórios selecionados saem da Central de Relatórios e do Portal Docente. Não dá para desfazer.
+      </ConfirmModal>
 
       <Modal
         open={!!selected}

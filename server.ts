@@ -11,6 +11,7 @@ import {
   type AcademicAuthContext,
   type AcademicAuthOptions
 } from "./server/academicAuthContext.ts";
+import { registerAsaasRoutes } from "./server/asaasRoutes.ts";
 
 dotenv.config();
 
@@ -19892,6 +19893,9 @@ Regras:
       return res.status(500).json({ success: false, error: err.message || "Erro ao excluir horários" });
     }
   });
+
+  // Cobranças dos parceiros (Asaas) e confirmação de pagamento
+  registerAsaasRoutes(app, getSupabaseAdminClient);
 
   return app;
 }

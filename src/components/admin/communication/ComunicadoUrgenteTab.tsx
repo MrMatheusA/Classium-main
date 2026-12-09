@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -31,6 +31,8 @@ import {
   textoParaWhatsApp,
   type WhatsAppDestinatario,
 } from '../../../services/whatsapp/clarixzapService';
+import { enviarWhatsAppMassa, planejarWhatsApp, type AlvoPublico } from '../../../services/whatsapp/whatsappEmMassa';
+import { ConfirmacaoGrandeEscala } from './WhatsAppMassa';
 import { Alert, Badge, Button, Card, CardHeader, Field, Modal, cx, inputCls, EASE } from '../../ui/kit';
 
 /* ------------------------------------------------------------------ */
@@ -286,11 +288,13 @@ const StudentPicker = memo(function StudentPicker({
   selected,
   phones,
   onSelect,
+  modeSwitch,
 }: {
   students: AudienceStudent[];
   selected: AudienceStudent | null;
   phones: WhatsAppDestinatario[];
   onSelect: (s: AudienceStudent) => void;
+  modeSwitch?: React.ReactNode;
 }) {
   // A busca mora aqui: digitar não redesenha o resto da tela
   const [search, setSearch] = useState('');
@@ -332,6 +336,7 @@ const StudentPicker = memo(function StudentPicker({
   return (
     <Card className="lg:col-span-5">
       <CardHeader icon={User} title="2. Para quem?" subtitle="O aviso vai para os responsáveis do estudante" />
+      {modeSwitch}
 
       <div className="relative">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -420,6 +425,125 @@ const StudentPicker = memo(function StudentPicker({
   );
 });
 
+const MODES: { id: AlvoPublico; label: string }[] = [
+  { id: 'student', label: 'Um estudante' },
+  { id: 'class', label: 'Uma turma' },
+  { id: 'multi', label: 'Várias turmas' },
+  { id: 'all', label: 'Toda a escola' },
+];
+
+function ModeSwitch({ value, onChange }: { value: AlvoPublico; onChange: (v: AlvoPublico) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Público" className="mb-3 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--bg-card-alt)] p-1 sm:grid-cols-4">
+      {MODES.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          role="radio"
+          aria-checked={value === m.id}
+          onClick={() => onChange(m.id)}
+          className={cx(
+            'rounded-xl px-2 py-2 text-[12px] font-semibold transition-colors',
+            value === m.id ? 'bg-[var(--bg-card)] text-[var(--text-heading)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-heading)]',
+          )}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ClassTargetCard({
+  mode,
+  classes,
+  classId,
+  classIds,
+  onClass,
+  onClasses,
+  count,
+  phonesCount,
+  modeSwitch,
+}: {
+  mode: AlvoPublico;
+  classes: AudienceClass[];
+  classId: string;
+  classIds: string[];
+  onClass: (id: string) => void;
+  onClasses: (ids: string[]) => void;
+  count: number;
+  phonesCount: number;
+  modeSwitch: React.ReactNode;
+}) {
+  return (
+    <Card className="lg:col-span-5">
+      <CardHeader icon={Building2} title="2. Para quem?" subtitle="O aviso vai para os responsáveis dos estudantes" />
+      {modeSwitch}
+      {mode === 'class' && (
+        <Field label="Turma">
+          {(id) => (
+            <select id={id} value={classId} onChange={(e) => onClass(e.target.value)} className={inputCls}>
+              <option value="">Escolha a turma</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {c.shift ? ` · ${c.shift}` : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      )}
+      {mode === 'multi' && (
+        <div>
+          <div className="mb-2 flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--text-body)]">{classIds.length} de {classes.length} turmas</span>
+            <button
+              type="button"
+              className="font-semibold text-[var(--accent)]"
+              onClick={() => onClasses(classIds.length === classes.length ? [] : classes.map((c) => c.id))}
+            >
+              {classIds.length === classes.length ? 'Limpar' : 'Marcar todas'}
+            </button>
+          </div>
+          <ul className="grid max-h-64 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+            {classes.map((c) => {
+              const on = classIds.includes(c.id);
+              return (
+                <li key={c.id}>
+                  <label
+                    className={cx(
+                      'flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-[13px] transition-colors',
+                      on ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--text-heading)]' : 'border-[var(--border)] text-[var(--text-body)]',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={(e) => onClasses(e.target.checked ? [...classIds, c.id] : classIds.filter((x) => x !== c.id))}
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <span className="truncate">{c.name}</span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {mode === 'all' && (
+        <p className="rounded-2xl bg-[var(--bg-card-alt)] px-4 py-3 text-[13px] text-[var(--text-body)]">
+          Vai para os responsáveis de todos os estudantes da escola.
+        </p>
+      )}
+      <p className="mt-3 flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+        <MessageCircle className="h-3.5 w-3.5 text-[#128C4A]" />
+        {count} {count === 1 ? 'estudante' : 'estudantes'} · {phonesCount} {phonesCount === 1 ? 'número' : 'números'} de WhatsApp
+      </p>
+    </Card>
+  );
+}
+
 function ChannelToggle({
   icon: Icon,
   label,
@@ -482,6 +606,7 @@ interface ComunicadoUrgenteTabProps {
 
 function ComunicadoUrgenteTabImpl({
   realStudents,
+  realClasses,
   schoolName,
   senderName,
   senderRole,
@@ -489,6 +614,11 @@ function ComunicadoUrgenteTabImpl({
   onSuccessPublished,
 }: ComunicadoUrgenteTabProps) {
   const students = useMemo(() => (Array.isArray(realStudents) ? realStudents.filter(Boolean) : []), [realStudents]);
+  const classes = useMemo(() => (Array.isArray(realClasses) ? realClasses.filter(Boolean) : []), [realClasses]);
+  const [mode, setMode] = useState<AlvoPublico>('student');
+  const [classId, setClassId] = useState('');
+  const [classIds, setClassIds] = useState<string[]>([]);
+  const [escalaOk, setEscalaOk] = useState(false);
 
   const [selectedModel, setSelectedModel] = useState<UrgentModel>(URGENT_MODELS[0]);
   // ninguém começa selecionado: um comunicado urgente nunca deve ir para o aluno errado
@@ -500,7 +630,7 @@ function ComunicadoUrgenteTabImpl({
   const messageEditedRef = useRef(false);
 
   const [viaPortal, setViaPortal] = useState(true);
-  const [viaWhatsApp, setViaWhatsApp] = useState(true);
+  const [viaWhatsApp, setViaWhatsApp] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -521,8 +651,42 @@ function ComunicadoUrgenteTabImpl({
   modelRef.current = selectedModel;
   const studentRef = useRef(selectedStudent);
   studentRef.current = selectedStudent;
+  const modeRef = useRef<AlvoPublico>(mode);
+  modeRef.current = mode;
 
   const phones = useMemo(() => (selectedStudent ? destinatariosDosEstudantes([selectedStudent as any]) : []), [selectedStudent]);
+  const plano = useMemo(
+    () => planejarWhatsApp(students as any, { targetType: mode, selectedStudent, selectedClassId: classId, selectedClassIds: classIds }, classes),
+    [students, mode, selectedStudent, classId, classIds, classes],
+  );
+  const audienceCount = useMemo(() => {
+    if (mode === 'student') return selectedStudent ? 1 : 0;
+    if (mode === 'class') return classId ? students.filter((s) => s.class_id === classId).length : 0;
+    if (mode === 'multi') return students.filter((s) => s.class_id && classIds.includes(s.class_id)).length;
+    return students.length;
+  }, [mode, selectedStudent, classId, classIds, students]);
+  const className = classes.find((c) => c.id === classId)?.name || '';
+  const audienceText =
+    mode === 'student' ? selectedStudent?.name || ''
+      : mode === 'class' ? (className ? `turma ${className}` : '')
+        : mode === 'multi' ? `${classIds.length} ${classIds.length === 1 ? 'turma' : 'turmas'}`
+          : 'toda a escola';
+  const bloqueadoEscala = viaWhatsApp && plano.escalonado && !escalaOk;
+
+  const handleMode = (m: AlvoPublico) => {
+    setMode(m);
+    setFormError(null);
+    setPortalResult(null);
+    setWhatsResult(null);
+    if (!messageEditedRef.current) {
+      const s = studentRef.current;
+      setMessage(
+        m === 'student'
+          ? modelRef.current.defaultMessage(s?.name || STUDENT_PLACEHOLDER, s?.class_name || CLASS_PLACEHOLDER, schoolName)
+          : modelRef.current.defaultMessage('seu(sua) filho(a)', m === 'class' && className ? className : 'sua turma', schoolName),
+      );
+    }
+  };
 
   const handleSelectModel = useCallback(
     (model: UrgentModel) => {
@@ -530,7 +694,11 @@ function ComunicadoUrgenteTabImpl({
       setSubject(model.subject);
       setSeverity(model.defaultSeverity);
       const s = studentRef.current;
-      setMessage(model.defaultMessage(s?.name || STUDENT_PLACEHOLDER, s?.class_name || CLASS_PLACEHOLDER, schoolName));
+      setMessage(
+        modeRef.current === 'student'
+          ? model.defaultMessage(s?.name || STUDENT_PLACEHOLDER, s?.class_name || CLASS_PLACEHOLDER, schoolName)
+          : model.defaultMessage('seu(sua) filho(a)', 'sua turma', schoolName),
+      );
       messageEditedRef.current = false;
     },
     [schoolName],
@@ -551,20 +719,24 @@ function ComunicadoUrgenteTabImpl({
   );
 
   const openConfirm = () => {
-    if (!selectedStudent) return setFormError('Escolha o estudante antes de enviar.');
+    if (mode === 'student' && !selectedStudent) return setFormError('Escolha o estudante antes de enviar.');
+    if (mode === 'class' && !classId) return setFormError('Escolha a turma antes de enviar.');
+    if (mode === 'multi' && classIds.length === 0) return setFormError('Marque pelo menos uma turma.');
+    if (mode !== 'student' && audienceCount === 0) return setFormError('Nenhum estudante neste público.');
     if (!subject.trim() || !message.trim()) return setFormError('Preencha o assunto e a mensagem.');
     if (message.includes(STUDENT_PLACEHOLDER) || message.includes(CLASS_PLACEHOLDER)) {
       return setFormError('A mensagem ainda tem campos entre colchetes. Escolha o estudante ou edite o texto.');
     }
     if (!viaPortal && !viaWhatsApp) return setFormError('Escolha pelo menos um canal de envio.');
-    if (!viaPortal && viaWhatsApp && phones.length === 0) {
-      return setFormError('Este estudante não tem celular de responsável cadastrado. Ative o Portal da Família ou cadastre o telefone.');
+    if (!viaPortal && viaWhatsApp && plano.total === 0) {
+      return setFormError('Ninguém deste público tem celular de responsável cadastrado. Ative o Portal da Família ou cadastre o telefone.');
     }
     setFormError(null);
+    setEscalaOk(false);
     setShowConfirmModal(true);
   };
 
-  const sendPortal = async (student: AudienceStudent): Promise<{ ok: boolean; text: string; announcementId?: string }> => {
+  const sendPortal = async (student: AudienceStudent | null): Promise<{ ok: boolean; text: string; announcementId?: string }> => {
     const request = publishOrganizationAnnouncement({
       p_title: subject.trim(),
       p_body: message.trim(),
@@ -572,12 +744,13 @@ function ComunicadoUrgenteTabImpl({
       p_severity: severity,
       p_priority: 'urgent',
       p_category: 'Urgente / Saúde',
-      p_mode: 'students',
-      p_student_ids: [student.id],
-      p_guardian_ids: student.guardian_id ? [student.guardian_id] : undefined,
-      p_target_student_id: student.id,
-      p_target_student_name: student.name || null,
-      p_target_student_label: student.name ? `Para: ${student.name.split(' ')[0]}` : null,
+      p_mode: mode === 'student' ? 'students' : mode === 'all' ? 'all' : 'classes',
+      p_class_ids: mode === 'class' ? [classId] : mode === 'multi' ? classIds : undefined,
+      p_student_ids: mode === 'student' && student ? [student.id] : undefined,
+      p_guardian_ids: mode === 'student' && student?.guardian_id ? [student.guardian_id] : undefined,
+      p_target_student_id: mode === 'student' ? student?.id || null : null,
+      p_target_student_name: mode === 'student' ? student?.name || null : null,
+      p_target_student_label: mode === 'student' && student?.name ? `Para: ${student.name.split(' ')[0]}` : null,
       p_requires_acknowledgment: true,
       p_publish_now: true,
       p_sender_name: senderName,
@@ -600,26 +773,39 @@ function ComunicadoUrgenteTabImpl({
       assinatura: [senderName, senderRole].filter(Boolean).join(' · '),
       escola: schoolName,
     });
-    const res = await enviarWhatsApp({ texto, destinatarios: phones, origem: 'urgente', organizationId, announcementId });
-    if (res.error) return { ok: false, text: res.error };
-    const d = res.data!;
-    if (d.enviados > 0 && d.falhas === 0) return { ok: true, text: `WhatsApp enviado para ${d.enviados} ${d.enviados === 1 ? 'número' : 'números'}.` };
-    if (d.enviados > 0) return { ok: true, text: `WhatsApp: ${d.enviados} enviado(s), ${d.falhas} com falha.` };
-    if (d.na_fila > 0) return { ok: true, text: `WhatsApp na fila (${d.na_fila}). Sai em instantes.` };
-    return { ok: false, text: 'O WhatsApp não aceitou o envio. Confira o número do responsável.' };
+    if (!plano.escalonado) {
+      const res = await enviarWhatsApp({ texto, destinatarios: plano.partes[0]?.destinatarios || [], origem: 'urgente', organizationId, announcementId });
+      if (res.error) return { ok: false, text: res.error };
+      const d = res.data!;
+      if (d.enviados > 0 && d.falhas === 0) return { ok: true, text: `WhatsApp enviado para ${d.enviados} ${d.enviados === 1 ? 'número' : 'números'}.` };
+      if (d.enviados > 0) return { ok: true, text: `WhatsApp: ${d.enviados} enviado(s), ${d.falhas} com falha.` };
+      if (d.na_fila > 0) return { ok: true, text: `WhatsApp na fila (${d.na_fila}). Sai em instantes.` };
+      return { ok: false, text: 'O WhatsApp não aceitou o envio. Confira o número do responsável.' };
+    }
+    const r = await enviarWhatsAppMassa({ plano, texto, origem: 'urgente', organizationId, announcementId });
+    return { ok: r.ok, text: r.texto.replace(/^WhatsApp:\s*/, '') };
   };
 
   const handleConfirmSend = async () => {
     const student = selectedStudent;
-    if (!student || isSubmitting) return;
+    if ((mode === 'student' && !student) || isSubmitting || bloqueadoEscala) return;
     setIsSubmitting(true);
     setPortalResult(null);
     setWhatsResult(null);
 
     // Os dois canais saem em paralelo: se um travar, o outro não espera.
-    const portalP = viaPortal ? sendPortal(student) : Promise.resolve(null);
-    const whatsP = viaWhatsApp && phones.length > 0 ? sendWhats() : Promise.resolve(null);
-    const [p, w] = await Promise.allSettled([portalP, whatsP]);
+    // Pequeno público: os dois canais saem juntos. Grande escala: primeiro o portal (o WhatsApp leva o vínculo do comunicado).
+    let p: PromiseSettledResult<any>;
+    let w: PromiseSettledResult<any>;
+    if (plano.escalonado && viaPortal) {
+      [p] = await Promise.allSettled([sendPortal(student)]);
+      const annId = p.status === 'fulfilled' ? p.value?.announcementId : undefined;
+      [w] = await Promise.allSettled([viaWhatsApp && plano.total > 0 ? sendWhats(annId) : Promise.resolve(null)]);
+    } else {
+      const portalP = viaPortal ? sendPortal(student) : Promise.resolve(null);
+      const whatsP = viaWhatsApp && plano.total > 0 ? sendWhats() : Promise.resolve(null);
+      [p, w] = await Promise.allSettled([portalP, whatsP]);
+    }
     if (!mounted.current) return;
 
     const pr = p.status === 'fulfilled' ? p.value : { ok: false, text: (p.reason as any)?.message || 'Falha ao publicar no portal.' };
@@ -656,7 +842,7 @@ function ComunicadoUrgenteTabImpl({
             <div>
               <h2 className="font-serif text-[24px] font-semibold leading-tight tracking-[-0.015em] text-[var(--text-heading)]">Comunicado urgente</h2>
               <p className="mt-1 max-w-xl text-[14px] leading-relaxed text-[var(--text-muted)]">
-                Chega na hora para a família: no Portal da Família (aba Urgentes, com confirmação de leitura) e no WhatsApp do responsável.
+                Chega na hora para a família no Portal da Família (aba Urgentes, com confirmação de leitura). O WhatsApp do responsável é opcional.
               </p>
             </div>
           </div>
@@ -710,7 +896,33 @@ function ComunicadoUrgenteTabImpl({
       <ModelGrid selectedId={selectedModel.id} onSelect={handleSelectModel} />
 
       <div className="grid gap-6 lg:grid-cols-12">
-        <StudentPicker students={students} selected={selectedStudent} phones={phones} onSelect={handleSelectStudent} />
+        {mode === 'student' ? (
+          <StudentPicker
+            students={students}
+            selected={selectedStudent}
+            phones={phones}
+            onSelect={handleSelectStudent}
+            modeSwitch={<ModeSwitch value={mode} onChange={handleMode} />}
+          />
+        ) : (
+          <ClassTargetCard
+            mode={mode}
+            classes={classes}
+            classId={classId}
+            classIds={classIds}
+            onClass={(id) => {
+              setClassId(id);
+              setFormError(null);
+            }}
+            onClasses={(ids) => {
+              setClassIds(ids);
+              setFormError(null);
+            }}
+            count={audienceCount}
+            phonesCount={plano.total}
+            modeSwitch={<ModeSwitch value={mode} onChange={handleMode} />}
+          />
+        )}
 
         {/* 3. Mensagem */}
         <Card className="lg:col-span-7">
@@ -751,10 +963,12 @@ function ComunicadoUrgenteTabImpl({
                   icon={MessageCircle}
                   label="WhatsApp"
                   hint={
-                    !selectedStudent
+                    audienceCount === 0
                       ? 'Pelo número da escola (ClarixZap)'
-                      : phones.length > 0
-                        ? `${phones.length} ${phones.length === 1 ? 'número' : 'números'} do responsável`
+                      : plano.total > 0
+                        ? plano.escalonado
+                          ? `${plano.total} números · em ${plano.partes.length} partes, uma por minuto`
+                          : `${plano.total} ${plano.total === 1 ? 'número' : 'números'} de responsáveis`
                         : 'Sem celular cadastrado'
                   }
                   checked={viaWhatsApp}
@@ -778,13 +992,15 @@ function ComunicadoUrgenteTabImpl({
 
             <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-[13px] text-[var(--text-muted)]">
-                {selectedStudent ? (
+                {audienceText && audienceCount > 0 ? (
                   <>
-                    Vai para os responsáveis de <strong className="text-[var(--text-heading)]">{selectedStudent.name}</strong>
+                    Vai para os responsáveis de <strong className="text-[var(--text-heading)]">{audienceText}</strong>
                     {channelsSummary ? ` por ${channelsSummary}` : ''}.
                   </>
-                ) : (
+                ) : mode === 'student' ? (
                   'Escolha o estudante para liberar o envio.'
+                ) : (
+                  'Escolha as turmas para liberar o envio.'
                 )}
               </p>
               <button
@@ -821,7 +1037,7 @@ function ComunicadoUrgenteTabImpl({
             <button
               type="button"
               onClick={handleConfirmSend}
-              disabled={isSubmitting}
+              disabled={isSubmitting || bloqueadoEscala}
               className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#D92D20] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#B42318] disabled:opacity-60"
             >
               {isSubmitting ? <Clock className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -831,26 +1047,40 @@ function ComunicadoUrgenteTabImpl({
         }
       >
         <dl className="space-y-3 text-[14px]">
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--text-muted)]">Estudante</dt>
-            <dd className="text-right font-semibold text-[var(--text-heading)]">{selectedStudent?.name}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--text-muted)]">Turma</dt>
-            <dd className="text-right text-[var(--text-heading)]">{selectedStudent?.class_name || 'Sem turma'}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--text-muted)]">Responsável</dt>
-            <dd className="text-right text-[var(--text-heading)]">{(selectedStudent as any)?.guardian_name || 'Não vinculado'}</dd>
-          </div>
+          {mode === 'student' ? (
+            <>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[var(--text-muted)]">Estudante</dt>
+                <dd className="text-right font-semibold text-[var(--text-heading)]">{selectedStudent?.name}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[var(--text-muted)]">Turma</dt>
+                <dd className="text-right text-[var(--text-heading)]">{selectedStudent?.class_name || 'Sem turma'}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[var(--text-muted)]">Responsável</dt>
+                <dd className="text-right text-[var(--text-heading)]">{(selectedStudent as any)?.guardian_name || 'Não vinculado'}</dd>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between gap-4">
+              <dt className="text-[var(--text-muted)]">Para</dt>
+              <dd className="text-right font-semibold text-[var(--text-heading)]">
+                {audienceText} · {audienceCount} {audienceCount === 1 ? 'estudante' : 'estudantes'}
+              </dd>
+            </div>
+          )}
           <div className="flex justify-between gap-4">
             <dt className="text-[var(--text-muted)]">Canais</dt>
             <dd className="text-right text-[var(--text-heading)]">
               {channelsSummary}
-              {viaWhatsApp && phones.length > 0 && (
+              {viaWhatsApp && mode === 'student' && phones.length > 0 && (
                 <span className="block text-[12px] text-[var(--text-muted)]">{phones.map((p) => formatarTelefoneBR(p.telefone)).join(', ')}</span>
               )}
-              {viaWhatsApp && phones.length === 0 && <span className="block text-[12px] text-[#A15C07]">Sem celular: WhatsApp não será enviado</span>}
+              {viaWhatsApp && mode !== 'student' && plano.total > 0 && (
+                <span className="block text-[12px] text-[var(--text-muted)]">{plano.total} números de WhatsApp</span>
+              )}
+              {viaWhatsApp && plano.total === 0 && <span className="block text-[12px] text-[#A15C07]">Sem celular: WhatsApp não será enviado</span>}
             </dd>
           </div>
           <div className="flex justify-between gap-4">
@@ -867,6 +1097,7 @@ function ComunicadoUrgenteTabImpl({
             <dt className="text-[var(--text-muted)]">Mensagem</dt>
             <dd className="mt-1 max-h-40 overflow-y-auto whitespace-pre-line rounded-2xl bg-[var(--bg-card-alt)] p-3 text-[13px] leading-relaxed text-[var(--text-body)]">{message}</dd>
           </div>
+          {viaWhatsApp && <ConfirmacaoGrandeEscala plano={plano} confirmado={escalaOk} onConfirmado={setEscalaOk} />}
           {(portalResult && !portalResult.ok) || (whatsResult && !whatsResult.ok) ? (
             <div className="space-y-1 rounded-2xl border border-[#F5C2C0] bg-[#FEF3F2] p-3 text-[13px] text-[#B42318]">
               {portalResult && !portalResult.ok && (

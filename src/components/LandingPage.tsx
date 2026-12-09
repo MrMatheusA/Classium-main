@@ -7,7 +7,8 @@ import { BrandShield } from './BrandShield';
 import { AdvertiserDashboardModal } from './commercial/AdvertiserDashboardModal';
 import { PartnerAuthModal } from './partner/PartnerAuthModal';
 import { PartnerPortalDashboard } from './partner/PartnerPortalDashboard';
-import { PartnerOnboardingWizard, OnboardingWizardCategory } from './partner/PartnerOnboardingWizard';
+import { PartnerSignupModal } from './partners/PartnerSignupForm';
+import type { PartnerKind } from '../services/platformAdmin.service';
 import {
   CountUp,
   EASE,
@@ -192,8 +193,16 @@ const STEPS = [
   { n: '3', title: 'A família acompanha', text: 'Cada responsável vê só o que diz respeito ao seu filho, no mesmo dia do lançamento.' },
 ];
 
+/** cadastro de parceiro: vai para análise no Painel Administrativo antes de aparecer nos portais */
+type PartnerCategory = 'profissional' | 'empresa' | 'prestador';
+const KIND_BY_CATEGORY: Record<PartnerCategory, PartnerKind> = {
+  profissional: 'autonomo',
+  empresa: 'empresa',
+  prestador: 'apoio',
+};
+
 const PARTNERS: {
-  category: OnboardingWizardCategory;
+  category: PartnerCategory;
   label: string;
   title: string;
   text: string;
@@ -221,7 +230,7 @@ const PARTNERS: {
   },
   {
     category: 'prestador',
-    label: 'Fornecedores',
+    label: 'Apoio e infraestrutura',
     title: 'Serviços para escolas',
     text: 'Para quem mantém a escola funcionando.',
     audience: 'Reforma, limpeza, dedetização, segurança, uniformes, mobiliário, informática, alimentação e transporte.',
@@ -240,15 +249,14 @@ export function LandingPage() {
 
   const [isPartnerAuthModalOpen, setIsPartnerAuthModalOpen] = useState(false);
   const [isPartnerPortalDashboardOpen, setIsPartnerPortalDashboardOpen] = useState(false);
-  const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
-  const [onboardingCategory, setOnboardingCategory] = useState<OnboardingWizardCategory>('profissional');
+  const [signupKind, setSignupKind] = useState<PartnerKind | null>(null);
   const [isAdvertiserDashboardOpen, setIsAdvertiserDashboardOpen] = useState(false);
 
   const lenisRef = useLenis();
 
   // Pausa a rolagem suave enquanto algum modal estiver aberto
   const anyModalOpen =
-    isPartnerAuthModalOpen || isPartnerPortalDashboardOpen || isOnboardingWizardOpen || isAdvertiserDashboardOpen;
+    isPartnerAuthModalOpen || isPartnerPortalDashboardOpen || !!signupKind || isAdvertiserDashboardOpen;
   useEffect(() => {
     const lenis = lenisRef.current;
     if (!lenis) return;
@@ -279,9 +287,8 @@ export function LandingPage() {
     else setIsPartnerAuthModalOpen(true);
   };
 
-  const openOnboarding = (category: OnboardingWizardCategory) => {
-    setOnboardingCategory(category);
-    setIsOnboardingWizardOpen(true);
+  const openOnboarding = (category: PartnerCategory) => {
+    setSignupKind(KIND_BY_CATEGORY[category]);
   };
 
   return (
@@ -675,12 +682,14 @@ export function LandingPage() {
           </div>
         </footer>
 
-        {/* ================= MODAIS (inalterados) ================= */}
-        <PartnerOnboardingWizard
-          isOpen={isOnboardingWizardOpen}
-          onClose={() => setIsOnboardingWizardOpen(false)}
-          initialCategory={onboardingCategory}
-          onOpenPartnerDashboard={() => setIsPartnerPortalDashboardOpen(true)}
+        {/* ================= MODAIS ================= */}
+        {/* Cadastro de parceiro: empresas, apoio/infraestrutura e profissionais autônomos.
+            O tipo clicado vem primeiro; a aprovação é feita no Painel Administrativo. */}
+        <PartnerSignupModal
+          key={signupKind || 'fechado'}
+          open={!!signupKind}
+          onClose={() => setSignupKind(null)}
+          kinds={signupKind ? [signupKind, ...(['empresa', 'apoio', 'autonomo'] as PartnerKind[]).filter((k) => k !== signupKind)] : ['empresa']}
         />
         <AdvertiserDashboardModal
           isOpen={isAdvertiserDashboardOpen}

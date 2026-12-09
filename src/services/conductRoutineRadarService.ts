@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { enviarWhatsApp, normalizarTelefoneBR } from './whatsapp/clarixzapService';
 
 export interface ConductRecordPayload {
   studentId: string;
@@ -165,7 +166,7 @@ export async function createConductOccurrence(payload: ConductRecordPayload): Pr
       studentId: payload.studentId,
       pointsDeducted: Number(data.points_deducted ?? 0),
       pointsLost: Number(data.points_lost ?? 0),
-      newBalance: Number(data.new_balance ?? 20),
+      newBalance: data.new_balance != null ? Number(data.new_balance) : undefined,
       message: data.duplicate ? 'Este registro já tinha sido gravado.' : undefined,
     };
   } catch (err: any) {
@@ -173,82 +174,47 @@ export async function createConductOccurrence(payload: ConductRecordPayload): Pr
   }
 }
 
+/** Dados de conduta do estudante no trimestre (função segura do banco; mesma pontuação da gestão) */
+async function familyConduct(studentId: string, quarter?: number, year?: number): Promise<any | null> {
+  const { data, error } = await supabase.rpc('classium_family_conduct', {
+    p_student: studentId,
+    p_year: year ?? new Date().getFullYear(),
+    p_quarter: quarter ?? getCurrentAcademicTerm().quarter,
+  });
+  if (error || !data?.success) {
+    if (error) console.warn('[classium_family_conduct]', error.message);
+    return null;
+  }
+  return data;
+}
+
 /**
  * 2. Consulta Saldo de Conduta do Estudante
  */
-export async function getStudentConductScore(studentId: string, quarter: number = 1, year: number = 2026): Promise<QuarterlyConductScore> {
-  let score: QuarterlyConductScore = {
-    basePoints: 20.0,
-    pointsLost: 0.0,
-    currentBalance: 20.0,
-    milestone10: false,
-    milestone15: false,
-    milestone20: false,
-    totalLeve: 0,
-    totalMedia: 0,
-    totalGravissima: 0,
-    totalElogio: 0
+export async function getStudentConductScore(studentId: string, quarter?: number, year?: number): Promise<QuarterlyConductScore> {
+  const data = await familyConduct(studentId, quarter, year);
+  const base = Number(data?.score?.base) || 20;
+  const lost = Number(data?.score?.lost) || 0;
+  const items: any[] = data?.items || [];
+  const lv = (i: any) => `${i.record_type} ${i.severity || ''}`.toLowerCase();
+  return {
+    basePoints: base,
+    pointsLost: lost,
+    currentBalance: Math.max(0, base - lost),
+    milestone10: lost >= base * 0.5,
+    milestone15: lost >= base * 0.75,
+    milestone20: lost >= base,
+    totalLeve: items.filter((i) => !i.is_positive && !/grav|medi|méd/.test(lv(i))).length,
+    totalMedia: items.filter((i) => !i.is_positive && /medi|méd/.test(lv(i))).length,
+    totalGravissima: items.filter((i) => !i.is_positive && /grav/.test(lv(i))).length,
+    totalElogio: items.filter((i) => i.is_positive).length,
   };
-
-  try {
-    const { data: scoreData } = await supabase
-      .from('student_conduct_quarterly_scores')
-      .select('*')
-      .eq('student_id', studentId)
-      .eq('quarter', quarter)
-      .eq('year', year)
-      .maybeSingle();
-
-    if (scoreData) {
-      score.basePoints = Number(scoreData.base_points) || 20.0;
-      score.pointsLost = Number(scoreData.points_lost) || 0.0;
-      score.currentBalance = Number(scoreData.current_balance) || 20.0;
-      score.milestone10 = Boolean(scoreData.milestone_10_notified);
-      score.milestone15 = Boolean(scoreData.milestone_15_notified);
-      score.milestone20 = Boolean(scoreData.milestone_20_notified);
-    }
-
-    // Busca contadores de ocorrências
-    const { data: occs } = await supabase
-      .from('occurrences')
-      .select('severity, is_positive, points_deducted')
-      .eq('student_id', studentId)
-      .eq('quarter', quarter)
-      .eq('year', year);
-
-    if (occs && Array.isArray(occs)) {
-      let l = 0, m = 0, g = 0, e = 0, calcLost = 0;
-      occs.forEach((o: any) => {
-        if (o.is_positive || o.severity === 'Elogio') e++;
-        else if (o.severity === 'Gravíssima') { g++; calcLost += Number(o.points_deducted || 2.0); }
-        else if (o.severity === 'Média') { m++; calcLost += Number(o.points_deducted || 1.0); }
-        else { l++; calcLost += Number(o.points_deducted || 0.5); }
-      });
-
-      score.totalLeve = l;
-      score.totalMedia = m;
-      score.totalGravissima = g;
-      score.totalElogio = e;
-
-      if (!scoreData || score.pointsLost !== calcLost) {
-        score.pointsLost = calcLost;
-        score.currentBalance = Math.max(0, 20.0 - calcLost);
-        score.milestone10 = calcLost >= 10.0;
-        score.milestone15 = calcLost >= 15.0;
-        score.milestone20 = calcLost >= 20.0;
-      }
-    }
-  } catch (err) {
-    console.warn('[getStudentConductScore] error:', err);
-  }
-
-  return score;
 }
 
 /**
  * 3. Consulta Movimentos de Pontos de Conduta
  */
-export async function getStudentConductMovements(studentId: string, quarter: number = 1, year: number = 2026): Promise<ConductMovement[]> {
+export async function getStudentConductMovements(studentId: string, quarter: number = getCurrentAcademicTerm().quarter, year: number = new Date().getFullYear()): Promise<ConductMovement[]> {
   try {
     const { data, error } = await supabase
       .from('student_conduct_movements')
@@ -281,52 +247,31 @@ export async function getStudentConductMovements(studentId: string, quarter: num
 }
 
 /**
- * 4. Consulta Ocorrências e Histórico do Diário de Bordo
+ * 4. Consulta Ocorrências e Histórico do Diário de Bordo (o que a família vê)
  */
-export async function getStudentConductRecords(studentId: string, quarter?: number, year: number = 2026): Promise<FamilyConductOccurrence[]> {
-  try {
-    let query = supabase
-      .from('occurrences')
-      .select('*')
-      .eq('student_id', studentId)
-      .or('status.eq.Homologada,status.eq.Compartilhada,status.eq.Publicada')
-      .order('occurrence_date', { ascending: false })
-      .order('created_at', { ascending: false });
-
-    if (quarter) {
-      query = query.eq('quarter', quarter);
-    }
-    if (year) {
-      query = query.eq('year', year);
-    }
-
-    const { data, error } = await query;
-    if (error || !data) return [];
-
-    return data.map((o: any) => ({
-      id: o.id,
-      studentId: o.student_id,
-      recordedByName: o.recorded_by_name || 'Coordenação Pedagógica',
-      recordType: (o.occurrence_type || o.record_type || 'leve') as any,
-      severity: o.severity || 'Leve',
-      title: o.title || 'Registro de Conduta',
-      description: o.description || '',
-      pointsDeducted: Number(o.points_deducted) || 0.0,
-      isPositive: Boolean(o.is_positive),
-      isUrgent: Boolean(o.is_urgent),
-      occurrenceDate: o.occurrence_date || o.created_at,
-      quarter: Number(o.quarter) || 1,
-      year: Number(o.year) || 2026,
-      guardianAcknowledged: Boolean(o.guardian_acknowledged),
-      guardianAcknowledgedAt: o.guardian_acknowledged_at,
-      guardianNotes: o.guardian_notes,
-      status: o.status || 'Registrada',
-      createdAt: o.created_at
-    }));
-  } catch (err) {
-    console.warn('[getStudentConductRecords] error:', err);
-    return [];
-  }
+export async function getStudentConductRecords(studentId: string, quarter?: number, year?: number): Promise<FamilyConductOccurrence[]> {
+  const data = await familyConduct(studentId, quarter, year);
+  if (!data) return [];
+  return (data.items || []).map((o: any) => ({
+    id: o.id,
+    studentId,
+    recordedByName: o.by || '',
+    recordType: (o.is_positive ? 'elogio' : o.record_type || 'leve') as any,
+    severity: o.severity || (o.is_positive ? 'Elogio' : 'Leve'),
+    title: o.title || 'Registro de conduta',
+    description: o.description || '',
+    pointsDeducted: Number(o.points) || 0,
+    isPositive: Boolean(o.is_positive),
+    isUrgent: /grav/i.test(`${o.record_type} ${o.severity}`),
+    occurrenceDate: o.date || o.created_at,
+    quarter: Number(data.quarter),
+    year: Number(data.year),
+    guardianAcknowledged: Boolean(o.acknowledged),
+    guardianAcknowledgedAt: o.acknowledged_at || undefined,
+    guardianNotes: o.guardian_notes || undefined,
+    status: 'Compartilhada',
+    createdAt: o.created_at,
+  }));
 }
 
 /**
@@ -421,11 +366,66 @@ export function getCurrentAcademicTerm(): { quarter: number; year: number; termN
 }
 
 /**
+ * Envia o registro do Diário de Bordo para o WhatsApp dos responsáveis (ClarixZap).
+ * Só é chamado quando quem registrou marcou "Enviar também pelo WhatsApp", e depois de gravado.
+ */
+export async function sendOccurrenceWhatsApp(params: {
+  studentId: string;
+  studentName: string;
+  isPositive: boolean;
+  severity: string;
+  items: string[];
+  note?: string;
+  deduction: number;
+  balance?: number;
+  base?: number;
+  recordedBy?: string;
+}): Promise<{ ok: boolean; sent: number; message: string }> {
+  const [{ data: phones }, { data: header }] = await Promise.all([
+    supabase.rpc('classium_student_guardian_phones', { p_student: params.studentId }),
+    supabase.rpc('classium_school_header'),
+  ]);
+  const list: any[] = phones?.success ? phones.items || [] : [];
+  const destinatarios = list
+    .map((p) => ({ telefone: normalizarTelefoneBR(p.telefone) || '', nome: p.nome || null, guardian_id: p.guardian_id || null, student_id: params.studentId }))
+    .filter((d) => d.telefone);
+  if (!destinatarios.length) return { ok: false, sent: 0, message: 'Nenhum responsável com celular cadastrado para este estudante.' };
+
+  const org: any = header?.organization || {};
+  const school = org.trade_name || org.name || '';
+  const fmt = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  const hoje = new Date().toLocaleDateString('pt-BR');
+  const linhas = [
+    school ? `*${school}*` : '',
+    params.isPositive ? `⭐ *Elogio no Diário de Bordo* · ${hoje}` : `📋 *Registro no Diário de Bordo* · ${hoje}`,
+    `Estudante: ${params.studentName}`,
+    params.isPositive ? '' : `Advertência: ${params.severity}`,
+    params.items.length ? `${params.isPositive ? 'Motivo' : 'O que aconteceu'}: ${params.items.join('; ')}` : '',
+    params.note ? `Observação: ${params.note}` : '',
+    !params.isPositive && params.deduction > 0
+      ? `Pontos: −${fmt(params.deduction)}${typeof params.balance === 'number' ? ` (saldo ${fmt(params.balance)}${params.base ? ` de ${fmt(params.base)}` : ''})` : ''}`
+      : '',
+    params.recordedBy ? `Registrado por: ${params.recordedBy}` : '',
+    'Confira e confirme a ciência no Portal da Família.',
+  ].filter(Boolean);
+
+  const res = await enviarWhatsApp({ texto: linhas.join('\n'), destinatarios, origem: 'manual', organizationId: org.id || null });
+  if (res.error || !res.data) return { ok: false, sent: 0, message: res.error || 'Não foi possível enviar pelo WhatsApp.' };
+  const sent = res.data.enviados + res.data.na_fila;
+  return {
+    ok: res.data.falhas === 0,
+    sent,
+    message: res.data.falhas ? `WhatsApp: ${res.data.enviados} enviado(s), ${res.data.falhas} com falha.` : `WhatsApp enviado para ${sent} responsável(is).`,
+  };
+}
+
+/**
  * Objeto unificado com suporte retrocompatível
  */
 export const conductRoutineRadarService = {
   recordOccurrence: createConductOccurrence,
-  fetchStudentConductData: async (studentId: string, quarter: number = 1, year: number = 2026) => {
+  sendOccurrenceWhatsApp,
+  fetchStudentConductData: async (studentId: string, quarter?: number, year?: number) => {
     const score = await getStudentConductScore(studentId, quarter, year);
     const occurrences = await getStudentConductRecords(studentId, quarter, year);
     return { score, occurrences };
@@ -435,23 +435,20 @@ export const conductRoutineRadarService = {
   subscribeToConductRealtime,
   getCurrentAcademicTerm,
 
-  async acknowledgeConductRecord(occurrenceId: string, notes?: string, guardianName: string = 'Responsável Legal'): Promise<boolean> {
-    try {
-      const { data, error } = await supabase.rpc('fn_acknowledge_student_conduct', {
-        p_occurrence_id: occurrenceId,
-        p_guardian_notes: notes || null,
-        p_guardian_name: guardianName
-      });
-
-      if (error) {
-        console.error('[acknowledgeConductRecord] RPC error:', error);
-        return false;
-      }
-      return true;
-    } catch (e) {
-      console.error('[acknowledgeConductRecord] Failed to invoke fn_acknowledge_student_conduct RPC:', e);
+  async acknowledgeConductRecord(occurrenceId: string, notes?: string, _guardianName?: string): Promise<boolean> {
+    const { data, error } = await supabase.rpc('classium_family_acknowledge_occurrence', { p_occurrence_id: occurrenceId, p_notes: notes || null });
+    if (error || !data?.success) {
+      console.error('[acknowledgeConductRecord]', error?.message || data?.error);
       return false;
     }
+    return true;
+  },
+
+  /** Telefones dos responsáveis de um estudante (para enviar a ocorrência pelo WhatsApp) */
+  async getGuardianPhones(studentId: string): Promise<{ telefone: string; nome?: string | null; guardian_id?: string | null; student_id?: string | null }[]> {
+    const { data, error } = await supabase.rpc('classium_student_guardian_phones', { p_student: studentId });
+    if (error || !data?.success) return [];
+    return data.items || [];
   },
 
   async saveClassInterventionProject(classId: string, title: string, goal: string, strategy: string): Promise<boolean> {

@@ -20,6 +20,11 @@ import {
   SchoolCalendarRecord,
   calculateOfficialSchoolDays,
   getCategoryConfig,
+  fetchCalendarLegends,
+  saveCalendarLegend,
+  deleteCalendarLegend,
+  CalendarLegendRow,
+  CALENDAR_CATEGORY_CONFIG,
   CalendarEventFromDb,
   CalendarConflictCheckResult,
   CalendarMetadata,
@@ -29,6 +34,40 @@ import {
 export interface EducaSharedCalendarProps {
   role: 'admin' | 'professor' | 'family';
   selectedUnit?: string;
+}
+
+/** cor das classes antigas (Tailwind) → hexadecimal, para as legendas padrão */
+const TW_HEX: Record<string, string> = {
+  'emerald-500': '#10B981', 'emerald-600': '#059669', 'green-500': '#22C55E', 'red-600': '#DC2626', 'red-500': '#EF4444',
+  'blue-600': '#2563EB', 'blue-500': '#3B82F6', 'blue-400': '#60A5FA', 'sky-500': '#0EA5E9', 'sky-400': '#38BDF8',
+  'yellow-400': '#FACC15', 'yellow-500': '#EAB308', 'yellow-600': '#CA8A04', 'amber-500': '#F59E0B', 'amber-800': '#92400E',
+  'orange-500': '#F97316', 'orange-200': '#FED7AA', 'purple-600': '#9333EA', 'purple-400': '#C084FC', 'indigo-600': '#4F46E5',
+  'pink-500': '#EC4899', 'teal-500': '#14B8A6', 'cyan-500': '#06B6D4', 'slate-500': '#64748B', 'slate-900': '#0F172A', 'gray-500': '#6B7280',
+};
+function hexFromClass(cls?: string): string | null {
+  if (!cls) return null;
+  const arb = cls.match(/#([0-9a-fA-F]{6})/);
+  if (arb) return `#${arb[1].toUpperCase()}`;
+  const m = cls.match(/bg-([a-z]+-\d{2,3})/);
+  return m && TW_HEX[m[1]] ? TW_HEX[m[1]] : null;
+}
+/** texto branco ou escuro conforme a cor de fundo */
+function textOn(hex: string): string {
+  const h = hex.replace('#', '');
+  const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 160 ? '#1B2230' : '#FFFFFF';
+}
+/** marcador de "dia letivo sem cor" (quando a gestão apaga a cor de um feriado/evento automático) */
+const PLAIN_DAY = 'dia_letivo';
+const SWATCHES = ['#10B981', '#22C55E', '#0EA5E9', '#2563EB', '#4F46E5', '#9333EA', '#EC4899', '#DC2626', '#F97316', '#F59E0B', '#CA8A04', '#14B8A6', '#64748B', '#0F172A'];
+
+interface Legend {
+  id: string;
+  label: string;
+  hex: string;
+  isLetivo: boolean;
+  custom: boolean;
+  sort: number;
 }
 
 /** Hoje no fuso de Brasília, AAAA-MM-DD */
@@ -48,6 +87,39 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     setPremiumEvents, 
     legendCategories,
   } = usePlatform();
+
+  // Legendas: padrão do sistema + ajustes e novas legendas da escola
+  const [legendRows, setLegendRows] = useState<CalendarLegendRow[]>([]);
+  const loadLegends = useCallback(async () => {
+    setLegendRows(await fetchCalendarLegends(selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined));
+  }, [selectedUnit]);
+  useEffect(() => {
+    loadLegends();
+  }, [loadLegends]);
+  const legends: Legend[] = useMemo(() => {
+    const out: Legend[] = legendCategories.map((c: any, i: number) => {
+      const cfg = (CALENDAR_CATEGORY_CONFIG as any)[c.id];
+      return { id: c.id, label: c.label, hex: hexFromClass(c.color) || cfg?.hexColor || '#10B981', isLetivo: cfg ? !!cfg.isLetivo : true, custom: false, sort: i };
+    });
+    legendRows.forEach((r) => {
+      const i = out.findIndex((l) => l.id === r.key);
+      const item = { id: r.key, label: r.label, hex: r.color, isLetivo: r.is_letivo, custom: r.custom, sort: i >= 0 ? out[i].sort : 1000 + r.sort };
+      if (i >= 0) out[i] = item;
+      else out.push(item);
+    });
+    return out.sort((a, b) => a.sort - b.sort);
+  }, [legendCategories, legendRows]);
+  const legendMap = useMemo(() => Object.fromEntries(legends.map((l) => [l.id, l])), [legends]);
+  const hexOf = (cat?: string, fallback?: string) => (cat && legendMap[cat]?.hex) || hexFromClass(fallback) || (cat && (CALENDAR_CATEGORY_CONFIG as any)[cat]?.hexColor) || '#10B981';
+  const fillStyle = (cat?: string, fallback?: string): React.CSSProperties => {
+    const hex = hexOf(cat, fallback);
+    return { background: hex, color: textOn(hex) };
+  };
+
+  // editor de legenda
+  const [legendEditor, setLegendEditor] = useState<{ key: string | null; label: string; color: string; isLetivo: boolean; custom: boolean } | null>(null);
+  const [legendSaving, setLegendSaving] = useState(false);
+  const [legendError, setLegendError] = useState<string | null>(null);
 
   // Active Sub-Tab: 'annual' | 'monthly'
   const [activeSubTab, setActiveSubTab] = useState<'annual' | 'monthly'>('annual');
@@ -181,10 +253,11 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       end_date: e.date,
       category: e.category,
       event_type: e.category,
-      color: e.color
+      color: e.color,
+      is_letivo: e.category === PLAIN_DAY ? !((e as any).weekend) : legendMap[e.category]?.isLetivo,
     }));
     return calculateOfficialSchoolDays(dbLikeEvents, selectedYear);
-  }, [premiumEvents, selectedYear]);
+  }, [premiumEvents, selectedYear, legendMap]);
 
   // ajuste da gestão vale mais que o cálculo automático
   const getSchoolDaysForMonth = (monthIdx: number) => {
@@ -249,10 +322,6 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
 
   const getEventColor = (ev?: { category?: string; color?: string }): string => {
     if (!ev) return 'bg-emerald-500';
-    if (ev.category) {
-      const catObj = legendCategories.find(c => c.id === ev.category);
-      if (catObj && catObj.color) return catObj.color;
-    }
     return ev.color || 'bg-emerald-500';
   };
 
@@ -324,6 +393,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
           while (current <= e && count < 120) {
             const dateStr = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
             result.push({
+              ...({ dbId: item.id, rangeStart: startDate, rangeEnd: endDate } as any),
               id: `${item.id}-${dateStr}`,
               date: dateStr,
               title: item.title || 'Evento escolar',
@@ -403,11 +473,13 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       }
 
       // Merge auto events, holidays and DB events
+      const plainDates = new Set(dbMapped.filter(e => e.category === PLAIN_DAY).map(e => e.date));
       const mergedEvents: PremiumCalendarEvent[] = [...dbMapped];
       const dbDates = new Set(dbMapped.map(e => e.date));
 
       // Merge national holidays with red priority
       for (const hol of holidayEvents) {
+        if (plainDates.has(hol.date)) continue;
         const dbEvsOnDate = dbByDate.get(hol.date) || [];
         const hasFeriado = dbEvsOnDate.some(e => e.category === 'feriado_nacional' || e.title.toLowerCase() === hol.title.toLowerCase());
         if (!hasFeriado) {
@@ -416,6 +488,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       }
 
       for (const autoEv of autoEvents) {
+        if (plainDates.has(autoEv.date)) continue;
         if (dbDates.has(autoEv.date)) {
           const dbEvsOnDate = dbByDate.get(autoEv.date) || [];
           const exists = dbEvsOnDate.some(
@@ -451,7 +524,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
             const dd = String(dt.getDate()).padStart(2, '0');
             const dateStr = `${yyyy}-${mm}-${dd}`;
 
-            if (!existingWeekendDates.has(dateStr)) {
+            if (!existingWeekendDates.has(dateStr) && !plainDates.has(dateStr)) {
               autoWeekends.push({
                 id: `rec-wknd-auto-${dateStr}`,
                 date: dateStr,
@@ -469,7 +542,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         }
       }
 
-      setPremiumEvents(mergedEvents);
+      setPremiumEvents(mergedEvents.map(ev => ev.category === PLAIN_DAY ? ({ ...ev, weekend: [0, 6].includes(new Date(ev.date + 'T12:00:00').getDay()) } as any) : ev));
     } catch (err) {
       console.error('[Calendar RPC] Load exception:', err);
     } finally {
@@ -493,16 +566,16 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     }
 
     // Subscribe to Realtime postgres changes scoped to selectedUnit
-    const unsubscribe = subscribeToCalendarEvents((payload) => {
-      console.log('[REALTIME CALENDAR PAYLOAD RECEIVED]', payload);
+    const unsubscribe = subscribeToCalendarEvents(() => {
       loadSupabaseCalendarEvents();
+      loadLegends();
     }, selectedUnit);
 
     return () => {
       window.removeEventListener('mouseup', handleGlobalMouseUp);
       unsubscribe();
     };
-  }, [loadSupabaseCalendarEvents, role, selectedUnit]);
+  }, [loadSupabaseCalendarEvents, loadLegends, role, selectedUnit]);
 
   // Check whether current user can edit calendar
   const canEdit = role === 'admin' && isManagerStaff;
@@ -603,11 +676,11 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
 
     if (toolMode === 'paint' && selectedColor) {
       pushHistory();
-      const catObj = legendCategories.find(c => c.id === selectedColor);
-      const colorClass = catObj ? catObj.color : 'bg-[var(--accent)]';
+      const catObj = legendMap[selectedColor];
+      const colorClass = catObj ? `bg-[${catObj.hex}]` : 'bg-[var(--accent)]';
       const label = catObj ? catObj.label : 'Dia Letivo';
 
-      // Check if there is already an existing persisted database event on this date
+      // dia já salvo (evento de um dia só) é reaproveitado; dias de evento longo ganham evento próprio
       const existingDbEv = premiumEvents.find(
         e => e.date === dateString && e.id && isUuid(e.id)
       );
@@ -640,8 +713,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         eventType: selectedColor,
         category: selectedColor,
         color: colorClass,
-        colorHex: catConfig.hexColor,
-        isLetivo: catConfig.isLetivo,
+        colorHex: catObj?.hex || catConfig.hexColor,
+        isLetivo: catObj ? catObj.isLetivo : catConfig.isLetivo,
         academicYear: selectedYear,
         startTime: '08:00',
         isAllDay: true,
@@ -659,30 +732,90 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
       }
     } else if (toolMode === 'erase') {
       pushHistory();
-      const existing = premiumEvents.filter(e => e.date === dateString);
-      if (existing.length > 0) {
-        const snapshot = [...premiumEvents];
-        setPremiumEvents(prev => prev.filter(e => e.date !== dateString));
-        let hasError = false;
-        let lastErr = '';
+      const existing = premiumEvents.filter(e => e.date === dateString && e.category !== PLAIN_DAY);
+      if (existing.length === 0) return;
+      const snapshot = [...premiumEvents];
+      setPremiumEvents(prev => prev.filter(e => e.date !== dateString || e.category === PLAIN_DAY));
+      const errors: string[] = [];
+      const done = new Set<string>();
+      let needsPlainMarker = false;
 
-        for (const ev of existing) {
-          if (ev.id && !ev.id.startsWith('rec-') && !ev.id.startsWith('ev-painted-') && !ev.id.startsWith('ev-loc-')) {
-            const delRes = await deleteCalendarEvent(ev.id, selectedUnit);
-            if (delRes.error) {
-              hasError = true;
-              lastErr = delRes.error;
-            }
-          }
+      for (const ev of existing) {
+        const anyEv = ev as any;
+        const realId: string | undefined = anyEv.dbId || (isUuid(ev.id) ? ev.id : undefined);
+        if (!realId) {
+          // feriado, fim de semana ou evento automático (não está salvo): marca o dia como "sem cor"
+          needsPlainMarker = true;
+          continue;
         }
-
-        if (hasError) {
-          // Revert optimistic deletion
-          setPremiumEvents(snapshot);
-          setFeedbackMsg({ type: 'error', text: `Falha ao remover: ${lastErr}` });
+        if (done.has(realId)) continue;
+        done.add(realId);
+        const rs: string = anyEv.rangeStart || ev.date;
+        const re: string = anyEv.rangeEnd || ev.date;
+        if (rs === re) {
+          const r = await deleteCalendarEvent(realId, selectedUnit);
+          if (r.error) errors.push(r.error);
+          continue;
+        }
+        // evento de vários dias: tira só este dia
+        const shift = (d: string, n: number) => {
+          const x = new Date(d + 'T12:00:00');
+          x.setDate(x.getDate() + n);
+          return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+        };
+        const base = {
+          title: ev.title,
+          description: ev.description || '',
+          eventType: ev.category,
+          category: ev.category,
+          color: ev.color,
+          colorHex: hexOf(ev.category, ev.color),
+          isLetivo: legendMap[ev.category]?.isLetivo,
+          isAllDay: true,
+          location: ev.location || '',
+          organizationId: selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined,
+          schoolId: selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined,
+        };
+        if (dateString === rs) {
+          const r = await createOrUpdateCalendarEvent({ ...base, eventId: realId, startDate: shift(rs, 1), endDate: re });
+          if (r.error) errors.push(r.error);
+        } else if (dateString === re) {
+          const r = await createOrUpdateCalendarEvent({ ...base, eventId: realId, startDate: rs, endDate: shift(re, -1) });
+          if (r.error) errors.push(r.error);
         } else {
-          setFeedbackMsg({ type: 'success', text: `Evento(s) removido(s) com sucesso em ${dateString}.` });
+          const r1 = await createOrUpdateCalendarEvent({ ...base, eventId: realId, startDate: rs, endDate: shift(dateString, -1) });
+          const r2 = await createOrUpdateCalendarEvent({ ...base, startDate: shift(dateString, 1), endDate: re });
+          if (r1.error) errors.push(r1.error);
+          if (r2.error) errors.push(r2.error);
         }
+      }
+
+      if (needsPlainMarker && errors.length === 0) {
+        const wk = [0, 6].includes(new Date(dateString + 'T12:00:00').getDay());
+        const r = await createOrUpdateCalendarEvent({
+          title: wk ? 'Dia sem aula' : 'Dia letivo',
+          description: 'Cor removida pela gestão',
+          startDate: dateString,
+          endDate: dateString,
+          eventType: PLAIN_DAY,
+          category: PLAIN_DAY,
+          color: 'bg-transparent',
+          colorHex: '#FFFFFF',
+          isLetivo: !wk,
+          academicYear: selectedYear,
+          isAllDay: true,
+          organizationId: selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined,
+          schoolId: selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined,
+        });
+        if (r.error) errors.push(r.error);
+      }
+
+      if (errors.length) {
+        setPremiumEvents(snapshot);
+        setFeedbackMsg({ type: 'error', text: `Não foi possível apagar a cor de ${dateString.split('-').reverse().join('/')}: ${errors[0]}` });
+      } else {
+        setFeedbackMsg({ type: 'success', text: `Cor removida de ${dateString.split('-').reverse().join('/')}.` });
+        loadSupabaseCalendarEvents();
       }
     } else if (toolMode === 'picker') {
       const existing = premiumEvents.find(e => e.date === dateString);
@@ -744,8 +877,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
     setFeedbackMsg(null);
     setIsSaving(true);
 
-    const catObj = legendCategories.find(c => c.id === editorForm.category);
-    const colorClass = catObj ? catObj.color : editorForm.color || 'bg-emerald-500';
+    const catObj = legendMap[editorForm.category];
+    const colorClass = catObj ? `bg-[${catObj.hex}]` : editorForm.color || 'bg-emerald-500';
     const startDate = editorForm.date;
     const endDate = editorForm.endDate || editorForm.date;
 
@@ -760,8 +893,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
         eventType: editorForm.category,
         category: editorForm.category,
         color: colorClass,
-        colorHex: catConfig.hexColor,
-        isLetivo: catConfig.isLetivo,
+        colorHex: catObj?.hex || catConfig.hexColor,
+        isLetivo: catObj ? catObj.isLetivo : catConfig.isLetivo,
         academicYear: startDate ? new Date(startDate).getFullYear() : selectedYear,
         startTime: editorForm.isAllDay ? null : editorForm.startTime,
         endTime: editorForm.isAllDay ? null : editorForm.endTime,
@@ -794,13 +927,23 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
 
   // Delete Event via RPC
   const handleDeleteEventClick = async (id: string) => {
-    if (!confirm('Tem certeza que deseja excluir este evento do calendário oficial?')) return;
+    const ev: any = premiumEvents.find(e => e.id === id) || (editingEvent?.id === id ? editingEvent : null);
+    const realId: string = ev?.dbId || id;
+    const isRange = ev?.rangeStart && ev?.rangeEnd && ev.rangeStart !== ev.rangeEnd;
+    if (!isUuid(realId)) {
+      setFeedbackMsg({ type: 'error', text: 'Este é um feriado ou marcação automática. Para tirar a cor deste dia, use "Limpar cor" e clique no dia.' });
+      return;
+    }
+    const msg = isRange
+      ? `Este evento vai de ${ev.rangeStart.split('-').reverse().join('/')} a ${ev.rangeEnd.split('-').reverse().join('/')}. Excluir o evento inteiro?`
+      : 'Excluir este evento do calendário?';
+    if (!confirm(msg)) return;
 
     setFeedbackMsg(null);
     setIsSaving(true);
 
     try {
-      const res = await deleteCalendarEvent(id, selectedUnit);
+      const res = await deleteCalendarEvent(realId, selectedUnit);
       if (res.error) {
         setFeedbackMsg({ type: 'error', text: `Erro ao excluir evento: ${res.error}` });
       } else {
@@ -820,6 +963,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
   const filteredEvents = useMemo(() => {
     return premiumEvents
       .filter(ev => {
+        if (ev.category === PLAIN_DAY) return false;
         if (categoryFilter !== 'todos' && ev.category !== categoryFilter) return false;
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
@@ -1252,9 +1396,9 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
           {toolMode === 'paint' && selectedColor && (
             <div className="bg-emerald-50 border border-emerald-200 px-4 py-2.5 rounded-2xl text-xs font-medium flex items-center justify-between gap-2 shadow-inner animate-fade-in">
               <div className="flex items-center gap-2">
-                <span className={`w-3 h-3 rounded-full animate-pulse ${legendCategories.find(c => c.id === selectedColor)?.color || 'bg-emerald-500'}`} />
+                <span className="w-3 h-3 rounded-full animate-pulse" style={{ background: hexOf(selectedColor) }} />
                 <span>
-                  Modo Pincel Ativo: <strong>{legendCategories.find(c => c.id === selectedColor)?.label}</strong>. Clique ou arraste sobre qualquer dia para pintar e publicar.
+                  Pincel: <strong>{legendMap[selectedColor]?.label}</strong>. Clique ou arraste sobre os dias para pintar.
                 </span>
               </div>
               <button onClick={() => setToolMode('none')} className="text-[10px] text-emerald-700 hover:text-[var(--text-heading)] underline font-semibold cursor-pointer">
@@ -1283,29 +1427,60 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
             </div>
           )}
 
-          {/* Color Badges Grid */}
-          <div className="p-5 bg-[var(--bg-card)] rounded-3xl border border-[var(--border)] flex flex-wrap gap-2.5 items-center justify-center">
-            {legendCategories.map((cat) => {
-              const isActive = selectedColor === cat.id && toolMode === 'paint';
-              return (
-                <button
-                  key={cat.id}
-                  onClick={() => {
-                    setSelectedColor(cat.id);
-                    setToolMode('paint');
-                  }}
-                  className={`px-4 py-2 rounded-full text-xs font-bold transition-all flex items-center gap-2 border cursor-pointer ${
-                    isActive
-                      ? 'bg-[var(--bg-card)] border-[var(--border)] border-2 text-[var(--text-heading)] font-semibold scale-105 shadow-[0_24px_60px_-34px_rgba(16,24,40,0.35)] relative'
-                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-body)] hover:border-[var(--border)] hover:bg-[var(--bg-card-alt)]'
-                  }`}
-                >
-                  <span className={`w-2.5 h-2.5 rounded-full ${cat.color}`} />
-                  <span>{cat.label}</span>
-                  {isActive && <Check className="w-3.5 h-3.5 text-[var(--text-heading)] stroke-[3] ml-1" />}
-                </button>
-              );
-            })}
+          {/* Legendas: pintar, editar (caneta) e criar */}
+          <div className="p-5 bg-[var(--bg-card)] rounded-3xl border border-[var(--border)] space-y-3">
+            <div className="flex flex-wrap gap-2.5 items-center justify-center">
+              {legends.map((cat) => {
+                const isActive = selectedColor === cat.id && toolMode === 'paint';
+                return (
+                  <span
+                    key={cat.id}
+                    className={`inline-flex items-center rounded-full border text-xs font-bold transition-all ${
+                      isActive ? 'border-[var(--text-heading)] border-2 shadow-[0_12px_30px_-18px_rgba(16,24,40,0.5)]' : 'border-[var(--border)] hover:bg-[var(--bg-card-alt)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedColor(cat.id);
+                        setToolMode('paint');
+                      }}
+                      className="flex items-center gap-2 py-2 pl-3.5 pr-1.5 text-[var(--text-heading)] cursor-pointer"
+                      title={cat.isLetivo ? 'Conta como dia letivo' : 'Não conta como dia letivo'}
+                    >
+                      <span className="w-3 h-3 rounded-full" style={{ background: cat.hex }} />
+                      <span>{cat.label}</span>
+                      {!cat.isLetivo && <span className="text-[10px] font-semibold text-[var(--text-muted)]">(não letivo)</span>}
+                      {isActive && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Editar a legenda ${cat.label}`}
+                      onClick={() => {
+                        setLegendError(null);
+                        setLegendEditor({ key: cat.id, label: cat.label, color: cat.hex, isLetivo: cat.isLetivo, custom: cat.custom });
+                      }}
+                      className="mr-1 rounded-full p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-card-alt)] hover:text-[var(--accent)] cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  </span>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setLegendError(null);
+                  setLegendEditor({ key: null, label: '', color: '#0EA5E9', isLetivo: true, custom: true });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border)] px-3.5 py-2 text-xs font-bold text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Nova legenda
+              </button>
+            </div>
+            <p className="text-center text-[11px] text-[var(--text-muted)]">
+              Clique numa legenda para pintar os dias. A caneta muda o nome, a cor e se o dia conta como letivo. Para tirar a cor de um dia, use "Limpar cor".
+            </p>
           </div>
         </div>
       )}
@@ -1391,7 +1566,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                       if (isToday) {
                         yearlyCellClass += 'bg-[#10b981] text-white font-semibold shadow-lg ring-2 ring-emerald-300 z-10 border-2 border-emerald-200';
                       } else if (hasEvent) {
-                        yearlyCellClass += `${getCategoryFillClass(primaryEv?.category)} hover:brightness-110`;
+                        yearlyCellClass += 'font-semibold shadow-sm hover:brightness-110';
                       } else if (isWeekend) {
                         yearlyCellClass += 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold shadow-sm hover:brightness-110';
                       } else {
@@ -1424,6 +1599,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                             }
                           }}
                           className={`h-8 w-full rounded-lg flex items-center justify-center relative cursor-pointer transition-all ${yearlyCellClass}`}
+                          style={!isToday && hasEvent ? fillStyle(primaryEv?.category, primaryEv?.color) : undefined}
                           title={hasEvent ? dayEvents.map(e => `${e.title} (${e.category})`).join(' | ') : dateStr}
                         >
                           <span>{dayNum}</span>
@@ -1524,8 +1700,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                     monthlyCellClass = 'border-2 border-emerald-400 bg-[#10b981] text-white shadow-[0_24px_60px_-34px_rgba(16,24,40,0.35)] ring-2 ring-emerald-200 z-10';
                     monthlyTextClass = 'bg-[var(--bg-card)] text-emerald-950 font-semibold shadow-md';
                   } else if (dayEvs.length > 0) {
-                    monthlyCellClass = `border-[var(--border)] ${getCategoryFillClass(primaryEv?.category)} text-[var(--text-heading)] hover:brightness-110 shadow-md font-bold`;
-                    monthlyTextClass = 'bg-black/30 text-[var(--text-heading)] font-bold';
+                    monthlyCellClass = 'border-transparent hover:brightness-110 shadow-md font-bold';
+                    monthlyTextClass = 'bg-black/20 font-bold';
                   } else if (isWeekend) {
                     monthlyCellClass = 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-md hover:brightness-110 font-bold';
                     monthlyTextClass = 'bg-[var(--accent-soft)] text-[var(--text-heading)] font-bold';
@@ -1558,6 +1734,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                         }
                       }}
                       className={`min-h-[5.5rem] p-2 border rounded-2xl flex flex-col justify-between items-start transition-all duration-200 cursor-pointer relative group overflow-hidden ${monthlyCellClass}`}
+                      style={!isSelected && !isToday && dayEvs.length > 0 ? fillStyle(primaryEv?.category, primaryEv?.color) : undefined}
                     >
                       <div className="w-full flex justify-between items-start">
                         <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${monthlyTextClass}`}>
@@ -1572,7 +1749,8 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                         {dayEvs.slice(0, 2).map(ev => (
                           <div
                             key={ev.id}
-                            className={`text-[9px] px-1.5 py-0.5 rounded font-bold truncate text-[var(--text-heading)] block ${getEventColor(ev)} opacity-90 hover:opacity-100 shadow-sm`}
+                            className="text-[9px] px-1.5 py-0.5 rounded font-bold truncate block opacity-95 hover:opacity-100 shadow-sm ring-1 ring-white/40"
+                            style={fillStyle(ev.category, ev.color)}
                             title={ev.title}
                           >
                             {ev.title}
@@ -1617,7 +1795,7 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-2">
-                        <span className={`w-3 h-3 rounded-full ${getEventColor(ev)} shrink-0`} />
+                        <span className="w-3 h-3 rounded-full shrink-0" style={{ background: hexOf(ev.category, ev.color) }} />
                         <h4 className="font-serif text-sm font-bold text-[var(--text-heading)] leading-tight">
                           {ev.title}
                         </h4>
@@ -1627,14 +1805,15 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                           <button
                             onClick={() => {
-                              setEditingEvent(ev);
+                              const anyEv = ev as any;
+                              setEditingEvent(anyEv.dbId ? ({ ...ev, id: anyEv.dbId } as any) : ev);
                               setEditorForm({
                                 title: ev.title,
                                 category: ev.category,
                                 color: ev.color,
                                 description: ev.description || '',
-                                date: ev.date,
-                                endDate: ev.date,
+                                date: anyEv.rangeStart || ev.date,
+                                endDate: anyEv.rangeEnd || ev.date,
                                 startTime: ev.time || '08:00',
                                 endTime: '09:30',
                                 isAllDay: !ev.time,
@@ -1854,17 +2033,17 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                   value={editorForm.category}
                   onChange={(e) => {
                     const catId = e.target.value;
-                    const catObj = legendCategories.find(c => c.id === catId);
+                    const catObj = legendMap[catId];
                     setEditorForm({
                       ...editorForm,
                       category: catId,
-                      color: catObj ? catObj.color : 'bg-emerald-500'
+                      color: catObj ? `bg-[${catObj.hex}]` : 'bg-emerald-500'
                     });
                   }}
                   className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded-xl px-3 py-2 text-[var(--text-heading)] outline-none focus:border-[var(--accent)]"
                 >
-                  {legendCategories.map(cat => (
-                    <option key={cat.id} value={cat.id}>{cat.label}</option>
+                  {legends.map(cat => (
+                    <option key={cat.id} value={cat.id}>{cat.label}{cat.isLetivo ? '' : ' (não letivo)'}</option>
                   ))}
                 </select>
               </div>
@@ -1972,6 +2151,135 @@ export function EducaSharedCalendar({ role, selectedUnit }: EducaSharedCalendarP
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LEGENDA (nome, cor, dia letivo) */}
+      {legendEditor && canEdit && (
+        <div className="fixed inset-0 bg-black/30 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--bg-card)] border border-[var(--border)] w-full max-w-md rounded-3xl p-6 space-y-5 shadow-[0_24px_60px_-34px_rgba(16,24,40,0.35)] text-left">
+            <div className="flex justify-between items-center border-b border-[var(--border)] pb-3">
+              <h3 className="font-serif text-base font-bold text-[var(--text-heading)] flex items-center gap-2">
+                <Palette className="w-5 h-5 text-[var(--accent)]" />
+                <span>{legendEditor.key ? 'Editar legenda' : 'Nova legenda'}</span>
+              </h3>
+              <button onClick={() => setLegendEditor(null)} className="text-[var(--text-muted)] hover:text-[var(--text-heading)] p-1 rounded-lg" aria-label="Fechar">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {legendError && <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">{legendError}</div>}
+            <div className="space-y-1">
+              <label htmlFor="legend-name" className="text-[12px] font-semibold text-[var(--text-heading)] block">Nome</label>
+              <input
+                id="legend-name"
+                value={legendEditor.label}
+                onChange={(e) => setLegendEditor({ ...legendEditor, label: e.target.value })}
+                placeholder="Ex.: Início do ano letivo"
+                className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded-xl px-3 py-2.5 text-sm text-[var(--text-heading)] outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <div className="space-y-2">
+              <p className="text-[12px] font-semibold text-[var(--text-heading)]">Cor</p>
+              <div className="flex flex-wrap items-center gap-2">
+                {SWATCHES.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`Cor ${c}`}
+                    onClick={() => setLegendEditor({ ...legendEditor, color: c })}
+                    className={`h-8 w-8 rounded-full border-2 ${legendEditor.color.toUpperCase() === c ? 'border-[var(--text-heading)] scale-110' : 'border-white shadow'}`}
+                    style={{ background: c }}
+                  />
+                ))}
+                <label className="ml-1 flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                  <input type="color" value={legendEditor.color} onChange={(e) => setLegendEditor({ ...legendEditor, color: e.target.value.toUpperCase() })} className="h-8 w-10 cursor-pointer rounded border border-[var(--border)]" />
+                  Outra
+                </label>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <p className="text-[12px] font-semibold text-[var(--text-heading)]">Este dia conta como dia letivo?</p>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { v: true, t: 'Sim, conta', d: 'Entra no total de dias letivos' },
+                  { v: false, t: 'Não conta', d: 'Fica fora do total (feriado, recesso)' },
+                ].map((o) => (
+                  <button
+                    key={String(o.v)}
+                    type="button"
+                    aria-pressed={legendEditor.isLetivo === o.v}
+                    onClick={() => setLegendEditor({ ...legendEditor, isLetivo: o.v })}
+                    className={`rounded-2xl border px-3 py-2.5 text-left ${legendEditor.isLetivo === o.v ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--border)]'}`}
+                  >
+                    <span className="block text-[13px] font-semibold text-[var(--text-heading)]">{o.t}</span>
+                    <span className="block text-[11px] text-[var(--text-muted)]">{o.d}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-3 rounded-2xl bg-[var(--bg-card-alt)] px-3 py-2.5">
+              <span className="rounded-lg px-3 py-1 text-[12px] font-bold" style={{ background: legendEditor.color, color: textOn(legendEditor.color) }}>
+                {legendEditor.label || 'Prévia'}
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">Assim os dias aparecem no calendário.</span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-4">
+              {legendEditor.key && (legendEditor.custom || legendRows.some((r) => r.key === legendEditor.key)) ? (
+                <button
+                  type="button"
+                  disabled={legendSaving}
+                  onClick={async () => {
+                    if (!legendEditor.key) return;
+                    if (legendEditor.custom && !confirm('Apagar esta legenda? Os dias pintados com ela também ficam sem cor.')) return;
+                    setLegendSaving(true);
+                    const r = await deleteCalendarLegend(selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined, legendEditor.key);
+                    setLegendSaving(false);
+                    if (r.error) return setLegendError(r.error);
+                    setLegendEditor(null);
+                    await loadLegends();
+                    await loadSupabaseCalendarEvents();
+                    setFeedbackMsg({ type: 'success', text: legendEditor.custom ? 'Legenda apagada.' : 'Legenda voltou ao padrão.' });
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-rose-700 border border-rose-200 hover:bg-rose-50 disabled:opacity-50"
+                >
+                  {legendEditor.custom ? 'Apagar legenda' : 'Voltar ao padrão'}
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setLegendEditor(null)} className="px-4 py-2 rounded-xl text-xs font-bold text-[var(--text-body)] hover:bg-[var(--bg-card-alt)]">
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={legendSaving}
+                  onClick={async () => {
+                    if (!legendEditor.label.trim()) return setLegendError('Dê um nome à legenda.');
+                    setLegendSaving(true);
+                    setLegendError(null);
+                    const r = await saveCalendarLegend({
+                      orgId: selectedUnit && isUuid(selectedUnit) ? selectedUnit : undefined,
+                      key: legendEditor.key,
+                      label: legendEditor.label.trim(),
+                      color: legendEditor.color,
+                      isLetivo: legendEditor.isLetivo,
+                      custom: legendEditor.custom,
+                    });
+                    setLegendSaving(false);
+                    if (r.error) return setLegendError(r.error);
+                    setLegendEditor(null);
+                    await loadLegends();
+                    setFeedbackMsg({ type: 'success', text: `Legenda "${legendEditor.label.trim()}" salva.` });
+                  }}
+                  className="px-5 py-2 bg-[var(--accent)] text-[var(--accent-fg)] font-bold rounded-xl text-xs flex items-center gap-2 disabled:opacity-50"
+                >
+                  {legendSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Salvar legenda
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

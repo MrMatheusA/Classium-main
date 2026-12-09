@@ -1,9 +1,10 @@
 import React, { useRef } from 'react';
 import { 
-  X, Printer, Download, FileText, CheckCircle2, 
-  AlertTriangle, ShieldCheck, Calendar, User, Info
+  X, Printer, FileText, CheckCircle2,
+  AlertTriangle, Calendar
 } from 'lucide-react';
 import { AttendanceRadarItem } from '../../services/attendanceFrequencyService';
+import { printElement } from '../../utils/printElement';
 
 interface PedagogicalAttendanceReportModalProps {
   isOpen: boolean;
@@ -16,15 +17,17 @@ export function PedagogicalAttendanceReportModal({
   isOpen,
   onClose,
   item,
-  academicYear = 2026
+  academicYear = new Date().getFullYear()
 }: PedagogicalAttendanceReportModalProps) {
+  // o ref fica antes do "return" (regra dos hooks do React)
+  const printAreaRef = useRef<HTMLDivElement>(null);
   if (!isOpen || !item) return null;
 
   const reportDate = new Date().toLocaleDateString('pt-BR');
-  const printAreaRef = useRef<HTMLDivElement>(null);
 
+  // imprime o parecer inteiro (todas as páginas), não só o que aparece na tela
   const handlePrint = () => {
-    window.print();
+    printElement(printAreaRef.current, `Parecer de frequência · ${item.studentName}`);
   };
 
   return (
@@ -152,13 +155,13 @@ export function PedagogicalAttendanceReportModal({
           </div>
 
           {/* HISTÓRICO DE BUSCA ATIVA E CONTATOS */}
-          <div className="border border-slate-200 rounded-2xl p-4 space-y-2">
+          <div className="print-allow-break border border-slate-200 rounded-2xl p-4 space-y-2">
             <h4 className="font-bold text-slate-900 text-xs uppercase font-mono tracking-wider flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               Medidas Adotadas pela Unidade Escolar
             </h4>
             <p className="text-xs text-slate-700 leading-relaxed">
-              {item.activeSearchNotes || 'A equipe pedagógica e de orientação escolar realizou contatos preventivos e reuniões de alinhamento com os responsáveis legais visando diagnosticar as causas da infrequência e restabelecer a rotina regular de estudos.'}
+              {item.activeSearchNotes || 'Nenhuma medida registrada até a emissão deste parecer.'}
             </p>
             {item.lastContactDate && (
               <p className="text-[11px] text-slate-500 font-mono">

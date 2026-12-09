@@ -617,35 +617,74 @@ export async function deleteCalendarEvent(
   eventId: string,
   _organizationId?: string
 ): Promise<{ success: boolean; error: string | null }> {
-  try {
-    if (!eventId) return { success: false, error: 'ID do evento inválido.' };
-
-    if (!isUuid(eventId)) {
-      return { success: false, error: 'Evento inválido. Atualize a tela.' };
-    }
-
-    const { data: deleted, error: deleteErr } = await supabase
-      .from('calendar_events')
-      .delete()
-      .eq('id', eventId)
-      .select('id');
-
-    if (deleteErr) {
-      return { success: false, error: friendlyDbError(deleteErr.message, 'Não foi possível excluir o evento.') };
-    }
-    if (!deleted || deleted.length === 0) {
-      return { success: false, error: 'Evento não encontrado ou sem permissão.' };
-    }
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('classium_calendar_updated', { detail: { eventId, action: 'delete' } }));
-    }
-
-    return { success: true, error: null };
-  } catch (err: any) {
-    console.error('[CalendarRpcService] deleteCalendarEvent exception:', err);
-    return { success: false, error: err.message || 'Erro ao excluir evento.' };
+  if (!eventId || !isUuid(eventId)) return { success: false, error: 'Este dia não tem evento salvo para excluir.' };
+  const { data, error } = await supabase.rpc('classium_delete_calendar_event', { p_event_id: eventId });
+  if (error) {
+    const m = (error.message || '').toLowerCase();
+    return { success: false, error: m.includes('could not find the function') ? 'O sistema da escola precisa de uma atualização para excluir eventos. Avise o suporte.' : friendlyDbError(error.message, 'Não foi possível excluir o evento.') };
   }
+  if (!data?.success) return { success: false, error: data?.error || 'Não foi possível excluir o evento.' };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('classium_calendar_updated', { detail: { eventId, action: 'delete' } }));
+  }
+  return { success: true, error: null };
+}
+
+/* ------------------------------------------------------------------ */
+/* Legendas do calendário (nome, cor e dia letivo editáveis pela escola) */
+/* ------------------------------------------------------------------ */
+
+export interface CalendarLegendRow {
+  key: string;
+  label: string;
+  color: string; // #RRGGBB
+  is_letivo: boolean;
+  sort: number;
+  custom: boolean;
+}
+
+export async function fetchCalendarLegends(orgId?: string): Promise<CalendarLegendRow[]> {
+  const resolved = await resolveOrgId(orgId);
+  if (!resolved) return [];
+  const { data, error } = await supabase.rpc('classium_calendar_legends_get', { p_org: resolved });
+  if (error || !data?.success) return [];
+  return (data.items || []) as CalendarLegendRow[];
+}
+
+export async function saveCalendarLegend(params: {
+  orgId?: string;
+  key?: string | null;
+  label: string;
+  color: string;
+  isLetivo: boolean;
+  sort?: number | null;
+  custom?: boolean;
+}): Promise<{ key?: string; error?: string }> {
+  const resolved = await resolveOrgId(params.orgId);
+  if (!resolved) return { error: NO_SCHOOL_ERROR };
+  const { data, error } = await supabase.rpc('classium_calendar_legend_save', {
+    p_org: resolved,
+    p_key: params.key || null,
+    p_label: params.label,
+    p_color: params.color,
+    p_is_letivo: params.isLetivo,
+    p_sort: params.sort ?? null,
+    p_custom: !!params.custom,
+  });
+  if (error) {
+    const m = (error.message || '').toLowerCase();
+    return { error: m.includes('could not find the function') ? 'O sistema da escola precisa de uma atualização para editar legendas. Avise o suporte.' : 'Não foi possível salvar a legenda.' };
+  }
+  if (!data?.success) return { error: data?.error || 'Não foi possível salvar a legenda.' };
+  return { key: data.key };
+}
+
+export async function deleteCalendarLegend(orgId: string | undefined, key: string): Promise<{ error?: string }> {
+  const resolved = await resolveOrgId(orgId);
+  if (!resolved) return { error: NO_SCHOOL_ERROR };
+  const { data, error } = await supabase.rpc('classium_calendar_legend_delete', { p_org: resolved, p_key: key });
+  if (error || !data?.success) return { error: data?.error || 'Não foi possível remover a legenda.' };
+  return {};
 }
 
 /**

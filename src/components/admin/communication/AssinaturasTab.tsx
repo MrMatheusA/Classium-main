@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -34,6 +34,9 @@ import {
   type SendStatus,
   type TargetType,
 } from './ComposerParts';
+import { textoParaWhatsApp } from '../../../services/whatsapp/clarixzapService';
+import { enviarWhatsAppMassa, planejarWhatsApp } from '../../../services/whatsapp/whatsappEmMassa';
+import { ConfirmacaoGrandeEscala, WhatsAppOpcao } from './WhatsAppMassa';
 
 export interface SignatureModel {
   id: string;
@@ -246,6 +249,12 @@ export function AssinaturasTab({
   const reach = useReach(students, audience);
   const reachText = reachLabel(reach.count, audience);
 
+  // WhatsApp (ClarixZap): opcional, começa desmarcado
+  const [viaWhatsApp, setViaWhatsApp] = useState(false);
+  const [escalaOk, setEscalaOk] = useState(false);
+  const plano = useMemo(() => planejarWhatsApp(students, audience as any, classes), [students, audience, classes]);
+  const bloqueadoEscala = viaWhatsApp && plano.escalonado && !escalaOk;
+
   const targetLabelFor = (a: AudienceState) => {
     if (a.targetType === 'student') return a.selectedStudent?.name || TARGET_PLACEHOLDER;
     if (a.targetType === 'class') {
@@ -280,6 +289,7 @@ export function AssinaturasTab({
     if (!termTitle.trim() || !documentBody.trim()) return setFormError('Preencha o título e o texto do termo.');
     if (documentBody.includes(TARGET_PLACEHOLDER)) return setFormError('O texto ainda tem [estudante]. Escolha o estudante ou edite o texto.');
     setFormError(null);
+    setEscalaOk(false);
     setShowConfirmModal(true);
   };
 
@@ -323,7 +333,20 @@ export function AssinaturasTab({
         setStatus({ tone: 'danger', text: String(res.error) });
       } else {
         setShowConfirmModal(false);
-        setStatus({ tone: 'success', text: `Termo enviado para ${reachText}. Os responsáveis assinam pelo Portal da Família até ${formatISODate(dueDate)}.` });
+        const okText = `Termo enviado para ${reachText}. Os responsáveis assinam pelo Portal da Família até ${formatISODate(dueDate)}.`;
+        if (viaWhatsApp && plano.total > 0) {
+          setStatus({ tone: 'info', text: `${okText} Enviando WhatsApp…` });
+          const wa = await enviarWhatsAppMassa({
+            plano,
+            texto: textoParaWhatsApp({ titulo: `✍️ ${termTitle.trim()}`, corpo: `${documentBody.trim()}\n\nAssine pelo Portal da Família até ${formatISODate(dueDate)}.`, assinatura: [senderName, senderRole].filter(Boolean).join(' · '), escola: schoolName }),
+            origem: 'assinatura',
+            organizationId,
+            announcementId: res?.data?.announcement_id || res?.announcement_id || null,
+          });
+          if (mounted.current) setStatus({ tone: wa.ok ? 'success' : 'danger', text: `${okText} ${wa.texto}` });
+        } else {
+          setStatus({ tone: 'success', text: viaWhatsApp ? `${okText} WhatsApp não enviado: nenhum responsável com celular cadastrado.` : okText });
+        }
         onSuccessPublished?.();
       }
     } catch (err: any) {
@@ -368,6 +391,8 @@ export function AssinaturasTab({
             reach={reachText}
             tone={TONE}
           />
+
+          <WhatsAppOpcao checked={viaWhatsApp} onChange={setViaWhatsApp} plano={plano} hasAudience={reach.canSend} />
 
           <Card>
             <CardHeader icon={Calendar} title="Prazo e valor" />
@@ -442,7 +467,7 @@ export function AssinaturasTab({
             <Button variant="secondary" disabled={isSubmitting} onClick={() => setShowConfirmModal(false)}>
               Voltar e editar
             </Button>
-            <ToneButton tone={TONE} icon={isSubmitting ? Clock : Send} loading={isSubmitting} onClick={handleConfirmSend}>
+            <ToneButton tone={TONE} icon={isSubmitting ? Clock : Send} loading={isSubmitting} disabled={bloqueadoEscala} onClick={handleConfirmSend}>
               {isSubmitting ? 'Enviando…' : 'Enviar agora'}
             </ToneButton>
           </>
@@ -459,6 +484,12 @@ export function AssinaturasTab({
             <dt className="text-[var(--text-muted)]">Título</dt>
             <dd className="mt-0.5 font-semibold text-[var(--text-heading)]">{termTitle}</dd>
           </div>
+          <Row label="WhatsApp">{viaWhatsApp ? (plano.total ? `${plano.total} ${plano.total === 1 ? 'número' : 'números'}` : 'Ninguém com celular') : 'Não enviar'}</Row>
+          {viaWhatsApp && (
+            <div className="pt-1">
+              <ConfirmacaoGrandeEscala plano={plano} confirmado={escalaOk} onConfirmado={setEscalaOk} />
+            </div>
+          )}
         </dl>
       </Modal>
     </div>
