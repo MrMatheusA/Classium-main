@@ -46,6 +46,10 @@ $esperados = @(
   "$Src/components/family/EncontrarEspecialistaTab.tsx",
   "$Src/components/family/RoutineRadarTab.tsx",
   "$Src/components/gestor/ApoioInfraestrutura.tsx",
+  "$Src/components/gestor/SuporteClassium.tsx",
+  "$Src/components/LogbookTab.tsx",
+  "$Src/components/common/EducaSharedCalendar.tsx",
+  "$Src/services/calendarRpcService.ts",
   "$Src/components/admin/AdminEstudantes.tsx",
   "$Src/components/admin/AdminComunicacao.tsx",
   "$Src/components/admin/TeacherSubstitutionsTab.tsx",
@@ -63,6 +67,7 @@ $esperados = @(
   "$Src/components/partners/PartnerSignupCta.tsx",
   "$Src/components/partners/PartnerShowcase.tsx",
   "$Src/components/partners/PartnerSelfService.tsx",
+  "$Src/components/partners/PartnerAreaModal.tsx",
   "$Src/components/platform/PlatformAdminPanel.tsx",
   "$Src/components/platform/AdminUi.tsx",
   "$Src/components/platform/AdminSchoolsSection.tsx",
@@ -131,8 +136,62 @@ foreach ($f in $esperados) {
 }
 
 # ---------------------------------------------------------------
+Write-Host "`n3b. Arquivos com a versao nova (e nao a antiga)" -ForegroundColor Cyan
+$marcas = [ordered]@{
+  "$Src/components/DashboardTab.tsx"         = "TeacherWeeklyGrid"
+  "$Src/components/AdminDashboard.tsx"       = "SuporteClassium"
+  "$Src/components/FamilyDashboard.tsx"      = "EncontrarEspecialistaTab"
+  "$Src/components/ProfessorDashboard.tsx"   = "AgendaDiariaDocente modo"
+  "$Src/components/LandingPage.tsx"          = "PartnerAreaModal"
+  "$Src/App.tsx"                             = "PlatformAdminPanel"
+  "$Src/navigation/portalNav.ts"             = "suporte-classium"
+  "$Src/components/EducaStudio.tsx"          = "handleSendToPedagogico"
+  "$Src/components/admin/AdminPedagogico.tsx" = "AtividadesProvasTab"
+  "$Src/components/admin/AdminEstudantes.tsx" = "classium_set_student_inclusion"
+  "$Src/components/admin/AdminComunicacao.tsx" = "classium_delete_communications"
+  "$Src/components/admin/PedagogaReportsCenter.tsx" = "classium_delete_pedagogical_reports"
+  "$Src/components/admin/PedagogicalAttendanceReportModal.tsx" = "printElement"
+  "$Src/components/admin/TeacherSubstitutionsTab.tsx" = "SubstitutionWhatsAppModal"
+  "$Src/components/admin/communication/ComunicadoUrgenteTab.tsx" = "ConfirmacaoGrandeEscala"
+  "$Src/components/family/StudentClassScheduleTab.tsx" = "classium_family_timetable"
+  "$Src/components/family/RoutineRadarTab.tsx" = "classium_family_conduct"
+  "$Src/components/professor/StudentDossierModal.tsx" = "classium_student_dossier"
+  "$Src/components/LogbookTab.tsx"           = "sendOccurrenceWhatsApp"
+  "server.ts"                                = "registerAsaasRoutes"
+  "$Src/components/partners/PartnerSelfService.tsx" = "emptyState"
+  "$Src/components/common/EducaSharedCalendar.tsx" = "saveCalendarLegend"
+  "$Src/services/calendarRpcService.ts"      = "fetchCalendarLegends"
+  "$Src/components/admin/RadarDisciplinarTab.tsx" = "sendOccurrenceWhatsApp"
+}
+foreach ($k in $marcas.Keys) {
+  if (-not (Test-Path $k)) { continue }
+  $c = Get-Content $k -Raw -Encoding UTF8
+  if ($c.Contains($marcas[$k])) { Ok "$k (versao nova)" } else { Falha "$k ainda e a versao ANTIGA: substitua pelo arquivo novo" }
+}
+# Inicio do docente colocado no lugar errado?
+$sh = "$Src/components/admin/smart-horarios/DashboardTab.tsx"
+if ((Test-Path $sh) -and ((Get-Content $sh -Raw -Encoding UTF8) -match "StaffNoticesCard|TeacherWeeklyGrid")) {
+  Falha "$sh recebeu o Inicio do Portal Docente por engano. Desfaca com: git checkout -- $sh   e coloque o arquivo em $Src/components/DashboardTab.tsx"
+}
+
+# Agenda Diaria do Portal Docente: o componente precisa sair pelo index da pasta escolaEscuta
+$ee = "$Src/components/escolaEscuta"
+if (Test-Path $ee) {
+  $idx = Get-ChildItem $ee -File | Where-Object { $_.Name -match '^index\.(ts|tsx)$' } | Select-Object -First 1
+  $temComp = Get-ChildItem $ee -Recurse -File -Include *.ts, *.tsx | Where-Object { (Get-Content $_.FullName -Raw -Encoding UTF8) -match 'export function AgendaDiariaDocente' }
+  if (-not $temComp) { Falha "AgendaDiariaDocente nao encontrado em $ee" }
+  elseif (-not $idx) { Falha "$ee nao tem index.ts" }
+  else {
+    $idxCode = Get-Content $idx.FullName -Raw -Encoding UTF8
+    $arq = [System.IO.Path]::GetFileNameWithoutExtension($temComp[0].Name)
+    if ($idxCode -match 'AgendaDiariaDocente' -or $idxCode -match "export\s+\*\s+from\s+['""]\./$arq['""]") { Ok "Agenda Diaria do docente exportada pelo index de escolaEscuta" }
+    else { Falha "Agenda Diaria: acrescente no $($idx.Name) de escolaEscuta a linha:  export { AgendaDiariaDocente } from './$arq';" }
+  }
+} else { Falha "pasta $ee nao encontrada" }
+
+# ---------------------------------------------------------------
 Write-Host "`n4. Arquivos SQL (rodar no SQL Editor; no git e opcional)" -ForegroundColor Cyan
-foreach ($n in 27..33) {
+foreach ($n in 27..34) {
   $sql = Get-ChildItem -Path $root -Recurse -File -Filter "*parte$n*.sql" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch "node_modules" } | Select-Object -First 1
   if ($sql) { Ok ("parte $n : " + $sql.FullName.Replace($root + "\", "")) } else { Aviso "parte $n nao esta no projeto (tudo bem se ja rodou no SQL Editor)" }
 }

@@ -1261,10 +1261,8 @@ function EscolaEscutaDocente({ aba }: { aba: 'mural' | 'diario' | 'participa' })
   // mesmo módulo usado pela gestão e pela família, na visão do professor
   if (aba === 'mural' && EE.MuralPortal) return <EE.MuralPortal portal="docente" />;
   if (aba === 'participa' && EE.ParticipaPortal) return <EE.ParticipaPortal portal="docente" />;
-  if (aba === 'diario') {
-    const Diario = EE.AgendaDiariaDocente || EE.AgendaDiariaProfessor || EE.DiarioDocente || EE.AgendaDiariaPortal;
-    if (Diario) return <Diario portal="docente" />;
-  }
+  // Agenda Diária do professor: o mesmo componente da aprovação da gestão, no modo docente
+  if (aba === 'diario' && EE.AgendaDiariaDocente) return <EE.AgendaDiariaDocente modo="docente" />;
   if (EE.EscolaEscutaAba) return <EE.EscolaEscutaAba portal="docente" aba={aba} />;
   return (
     <EmptyState

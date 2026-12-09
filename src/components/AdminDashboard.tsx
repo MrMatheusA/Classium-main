@@ -20,6 +20,7 @@ import { ClassiumIntegrationHub } from './admin/EducaPlusIntegrationHub';
 import { AdminTransporte } from './admin/AdminTransporte';
 import { AdminGestaoParceiros } from './admin/AdminGestaoParceiros';
 import { ApoioInfraestrutura } from './gestor/ApoioInfraestrutura';
+import { SuporteClassium } from './gestor/SuporteClassium';
 import AdminSmartHorarios from './admin/AdminSmartHorarios';
 import { ErrorBoundary } from './common/ErrorBoundary';
 import { Button, Card, EmptyState, Page, EASE } from './ui/kit';
@@ -189,6 +190,7 @@ export function AdminDashboard() {
             {(activeAdminTab === 'gestao-parceiros' || activeAdminTab === 'comercial') && <AdminGestaoParceiros />}
             {/* antigo "Carreira e Benefícios": agora vitrine de Apoio e Infraestrutura */}
             {activeAdminTab === 'ia' && <ApoioInfraestrutura />}
+            {activeAdminTab === 'suporte-classium' && <SuporteClassium />}
             {['agenda', 'alimentacao', 'configuracoes', 'achados-perdidos', 'portaria-qrcode'].includes(activeAdminTab) && (
               <AdminOutros tab={activeAdminTab} demoMode={demoMode} selectedUnit={selectedUnit} setSelectedUnit={setSelectedUnit} />
             )}

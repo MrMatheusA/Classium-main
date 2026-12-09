@@ -4,9 +4,7 @@ import { usePlatform, UserRole } from '../context/PlatformContext';
 import { useBrandTheme } from '../theme/BrandThemeContext';
 import { Logo } from './Logo';
 import { BrandShield } from './BrandShield';
-import { AdvertiserDashboardModal } from './commercial/AdvertiserDashboardModal';
-import { PartnerAuthModal } from './partner/PartnerAuthModal';
-import { PartnerPortalDashboard } from './partner/PartnerPortalDashboard';
+import { PartnerAreaModal } from './partners/PartnerAreaModal';
 import { PartnerSignupModal } from './partners/PartnerSignupForm';
 import type { PartnerKind } from '../services/platformAdmin.service';
 import {
@@ -244,19 +242,17 @@ const PARTNERS: {
 /* ------------------------------------------------------------------ */
 
 export function LandingPage() {
-  const { setMode, setRole, setLoginFlow, currentPartner } = usePlatform();
+  const { setMode, setRole, setLoginFlow } = usePlatform();
   const { cssVars } = useBrandTheme();
 
-  const [isPartnerAuthModalOpen, setIsPartnerAuthModalOpen] = useState(false);
-  const [isPartnerPortalDashboardOpen, setIsPartnerPortalDashboardOpen] = useState(false);
+  const [isPartnerAreaOpen, setIsPartnerAreaOpen] = useState(false);
   const [signupKind, setSignupKind] = useState<PartnerKind | null>(null);
-  const [isAdvertiserDashboardOpen, setIsAdvertiserDashboardOpen] = useState(false);
 
   const lenisRef = useLenis();
 
   // Pausa a rolagem suave enquanto algum modal estiver aberto
   const anyModalOpen =
-    isPartnerAuthModalOpen || isPartnerPortalDashboardOpen || !!signupKind || isAdvertiserDashboardOpen;
+    isPartnerAreaOpen || !!signupKind;
   useEffect(() => {
     const lenis = lenisRef.current;
     if (!lenis) return;
@@ -282,10 +278,8 @@ export function LandingPage() {
     else window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openPartnerArea = () => {
-    if (currentPartner) setIsPartnerPortalDashboardOpen(true);
-    else setIsPartnerAuthModalOpen(true);
-  };
+  // Área do parceiro: entra com o e-mail do cadastro, acompanha a análise e contrata o plano
+  const openPartnerArea = () => setIsPartnerAreaOpen(true);
 
   const openOnboarding = (category: PartnerCategory) => {
     setSignupKind(KIND_BY_CATEGORY[category]);
@@ -298,7 +292,7 @@ export function LandingPage() {
         className="flex min-h-screen flex-col overflow-x-hidden font-sans antialiased selection:bg-[var(--accent-soft)]"
       >
         <NavBar
-          currentPartner={!!currentPartner}
+          currentPartner={false}
           onLogo={scrollToTop}
           onSection={scrollToSection}
           onPartner={openPartnerArea}
@@ -561,7 +555,7 @@ export function LandingPage() {
                     onClick={openPartnerArea}
                     className="group inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent)] hover:underline"
                   >
-                    {currentPartner ? 'Abrir portal do parceiro' : 'Já sou parceiro'}
+                    Já sou parceiro
                     <ArrowUpRight className="h-4 w-4 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                   </button>
                 </Reveal>
@@ -691,20 +685,13 @@ export function LandingPage() {
           onClose={() => setSignupKind(null)}
           kinds={signupKind ? [signupKind, ...(['empresa', 'apoio', 'autonomo'] as PartnerKind[]).filter((k) => k !== signupKind)] : ['empresa']}
         />
-        <AdvertiserDashboardModal
-          isOpen={isAdvertiserDashboardOpen}
-          onClose={() => setIsAdvertiserDashboardOpen(false)}
-          onOpenNewRegistration={() => openOnboarding('profissional')}
-        />
-        <PartnerAuthModal
-          isOpen={isPartnerAuthModalOpen}
-          onClose={() => setIsPartnerAuthModalOpen(false)}
-          onOpenRegisterFlow={() => openOnboarding('profissional')}
-          onSuccessLogin={() => setIsPartnerPortalDashboardOpen(true)}
-        />
-        <PartnerPortalDashboard
-          isOpen={isPartnerPortalDashboardOpen}
-          onClose={() => setIsPartnerPortalDashboardOpen(false)}
+        <PartnerAreaModal
+          open={isPartnerAreaOpen}
+          onClose={() => setIsPartnerAreaOpen(false)}
+          onSignup={() => {
+            setIsPartnerAreaOpen(false);
+            openOnboarding('empresa');
+          }}
         />
       </div>
     </MotionConfig>

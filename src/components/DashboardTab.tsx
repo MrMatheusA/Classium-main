@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bell, CheckCircle2, ChevronDown, ChevronUp, FileText, Megaphone, RefreshCw } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { HorarioDoProfessor } from './professor/HorarioDoProfessor';
+import { TeacherWeeklyGrid } from './professor/TeacherWeeklyGrid';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, Modal, Skeleton, cx } from './ui/kit';
 
 interface DashboardTabProps {
@@ -264,19 +264,12 @@ function StaffNoticesCard() {
   );
 }
 
-export function DashboardTab({ teacherName, teacherId, teacherSubject, onSelectClass, classes, selectedClass, onLogout }: DashboardTabProps) {
+// Início do Portal Docente (visual claro do sistema): comunicados da escola + grade semanal oficial
+export function DashboardTab({ onSelectClass }: DashboardTabProps) {
   return (
     <div className="space-y-6 animate-fade-in text-left">
+      <TeacherWeeklyGrid onSelectClass={onSelectClass} />
       <StaffNoticesCard />
-      <HorarioDoProfessor
-        teacherId={teacherId}
-        teacherName={teacherName}
-        teacherSubject={teacherSubject}
-        onSelectClass={onSelectClass}
-        classes={classes}
-        selectedClass={selectedClass}
-        onLogout={onLogout}
-      />
     </div>
   );
 }

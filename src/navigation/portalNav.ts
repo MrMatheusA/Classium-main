@@ -6,6 +6,7 @@ import {
   Brain,
   Briefcase,
   HardHat,
+  LifeBuoy,
   Building2,
   Bus,
   Calendar,
@@ -128,6 +129,7 @@ export const ADMIN_NAV: NavSection<string>[] = [
     items: [
       { id: 'ia', slug: 'apoio-infraestrutura', label: 'Apoio e Infraestrutura', icon: HardHat, description: 'Empresas, soluções e serviços para a estrutura da escola.' },
       { id: 'gestao-parceiros', slug: 'parceiros', label: 'Parceiros', icon: Store, description: 'Profissionais e empresas parceiras da escola.' },
+      { id: 'suporte-classium', slug: 'suporte', label: 'Suporte Classium', icon: LifeBuoy, description: 'Abra chamados e acompanhe as respostas da equipe do Classium.' },
       { id: 'financeiro', slug: 'financeiro', label: 'Financeiro', icon: DollarSign, description: 'Mensalidades, cobrança e fluxo de caixa.', inSidebar: false },
       { id: 'comercial', slug: 'comercial', label: 'Comercial', icon: TrendingUp, description: 'Captação de alunos e campanhas de matrícula.', inSidebar: false },
       { id: 'super_ia_center', slug: 'assistente', label: 'Assistente IA', icon: Sparkles, description: 'Materiais e apoio pedagógico com IA.', inSidebar: false },
@@ -264,6 +266,7 @@ const MATRIX_ALIASES: Record<string, string[]> = {
   'achados-perdidos': ['achad', 'achado'],
   'portaria-qrcode': ['port', 'portaria', 'acesso'],
   ia: ['carr', 'carreira', 'apoio', 'infraestrutura'],
+  'suporte-classium': ['suporte'],
   financeiro: ['fin', 'financ'],
   relatorios: ['relat', 'relatór'],
   'radar-rotina': ['radar'],

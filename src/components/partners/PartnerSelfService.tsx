@@ -8,7 +8,7 @@ import { Alert, Badge, Button, Card, Modal, Skeleton, cx } from '../ui/kit';
  * Área do parceiro: situação do cadastro, plano e contratação (Pix ou cartão pela conta Asaas do Classium).
  * Aparece só para quem tem cadastro de parceiro com o mesmo e-mail da conta.
  */
-export function PartnerSelfService() {
+export function PartnerSelfService({ emptyState }: { emptyState?: React.ReactNode } = {}) {
   const [data, setData] = useState<any | null>(null);
   const [plans, setPlans] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -35,7 +35,7 @@ export function PartnerSelfService() {
 
   if (loading) return <Skeleton className="h-24" />;
   const p = data?.partner;
-  if (!p) return null;
+  if (!p) return <>{emptyState ?? null}</>;
 
   const st = PARTNER_STATUS[p.situacao];
   const pending = (data?.cobrancas || []).find((c: any) => c.situacao === 'pendente');
