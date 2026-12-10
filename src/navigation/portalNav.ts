@@ -7,6 +7,7 @@ import {
   Briefcase,
   HardHat,
   LifeBuoy,
+  UserCog,
   Building2,
   Bus,
   Calendar,
@@ -92,6 +93,7 @@ export const ADMIN_NAV: NavSection<string>[] = [
     title: 'Secretaria',
     items: [
       { id: 'pessoas', slug: 'estudantes', label: 'Estudantes', icon: Users, description: 'Cadastro, documentos, matrículas e responsáveis.' },
+      { id: 'funcionarios', slug: 'funcionarios', label: 'Funcionários', icon: UserCog, description: 'Professores e equipe: cadastro, acesso ao sistema e turmas.' },
       { id: 'secretaria-tab', slug: 'secretaria', label: 'Secretaria', icon: ClipboardList, description: 'Requerimentos, transferências e processos.', inSidebar: false },
       { id: 'documentos', slug: 'documentos', label: 'Documentos', icon: FileText, description: 'Históricos, declarações e certidões.', inSidebar: false },
     ],
@@ -267,6 +269,7 @@ const MATRIX_ALIASES: Record<string, string[]> = {
   'portaria-qrcode': ['port', 'portaria', 'acesso'],
   ia: ['carr', 'carreira', 'apoio', 'infraestrutura'],
   'suporte-classium': ['suporte'],
+  funcionarios: ['func', 'funcion'],
   financeiro: ['fin', 'financ'],
   relatorios: ['relat', 'relatór'],
   'radar-rotina': ['radar'],

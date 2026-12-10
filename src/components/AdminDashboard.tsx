@@ -21,6 +21,7 @@ import { AdminTransporte } from './admin/AdminTransporte';
 import { AdminGestaoParceiros } from './admin/AdminGestaoParceiros';
 import { ApoioInfraestrutura } from './gestor/ApoioInfraestrutura';
 import { SuporteClassium } from './gestor/SuporteClassium';
+import { AdminFuncionarios } from './admin/AdminFuncionarios';
 import AdminSmartHorarios from './admin/AdminSmartHorarios';
 import { ErrorBoundary } from './common/ErrorBoundary';
 import { Button, Card, EmptyState, Page, EASE } from './ui/kit';
@@ -48,7 +49,9 @@ const MODULES: Record<string, { label: string; group: string; description: strin
   alimentacao: { label: 'Alimentação', group: 'Administrativo', description: 'Cardápios, estoque e restrições alimentares.' },
   'gestao-parceiros': { label: 'Parceiros', group: 'Administrativo', description: 'Convênios, fornecedores e contratos.' },
   comercial: { label: 'Comercial', group: 'Administrativo', description: 'Captação de alunos e campanhas de matrícula.' },
-  ia: { label: 'Carreira docente', group: 'Equipe', description: 'Planos de carreira, avaliação e capacitação.' },
+  ia: { label: 'Apoio e Infraestrutura', group: 'Rede', description: 'Empresas, soluções e serviços para a estrutura da escola.' },
+  funcionarios: { label: 'Funcionários', group: 'Equipe', description: 'Professores e equipe: cadastro, acesso ao sistema e turmas.' },
+  'suporte-classium': { label: 'Suporte Classium', group: 'Rede', description: 'Chamados para a equipe do Classium.' },
   super_ia_center: { label: 'Assistente IA', group: 'Equipe', description: 'Geração de materiais e apoio pedagógico com IA.' },
   integration_hub: { label: 'Integrações', group: 'Configurações', description: 'Catracas, sistemas externos e parceiros.' },
   configuracoes: { label: 'Configurações', group: 'Configurações', description: 'Privacidade (LGPD), termos e parâmetros da escola.' },
@@ -92,6 +95,7 @@ export function AdminDashboard() {
         'achados-perdidos': ['achad', 'achado'],
         'portaria-qrcode': ['port', 'portaria'],
         ia: ['carr', 'carreira'],
+        funcionarios: ['func', 'funcion'],
         financeiro: ['fin', 'financ'],
         relatorios: ['relat', 'relatór'],
         'radar-rotina': ['radar'],
@@ -176,6 +180,7 @@ export function AdminDashboard() {
             {activeAdminTab === 'integration_hub' && <ClassiumIntegrationHub />}
             {activeAdminTab === 'super_ia_center' && <SuperIaCenter />}
             {activeAdminTab === 'pessoas' && <AdminEstudantes />}
+            {activeAdminTab === 'funcionarios' && <AdminFuncionarios />}
             {activeAdminTab === 'pedagogico' && <AdminPedagogico organizationId={organizationId || undefined} schoolInfo={schoolInfo} />}
             {activeAdminTab === 'relatorios' && <AdminRelatorios />}
             {activeAdminTab === 'documentos' && <AdminSecretaria initialView="documentos" />}
