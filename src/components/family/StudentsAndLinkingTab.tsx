@@ -73,7 +73,8 @@ export interface CandidateStudent {
 }
 
 export function StudentsAndLinkingTab() {
-  const { userProfile, activeChild, setActiveChild, organization } = usePlatform();
+  // student/selectFamilyStudent = filho que o portal inteiro está mostrando (cabeçalho, horário, radar...)
+  const { userProfile, activeChild, setActiveChild, organization, student, selectFamilyStudent } = usePlatform() as any;
   const formBaseId = useId();
 
   // Search state (STRICTLY NO CPF)
@@ -430,11 +431,16 @@ export function StudentsAndLinkingTab() {
       photoUrl: child.photo_url || ''
     });
 
-    fetch('/api/family/set-active-student', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ student_id: child.student_id })
-    }).catch(() => {});
+    // troca o filho no portal inteiro (antes só mudava esta tela e o resto continuava no primeiro filho)
+    selectFamilyStudent?.(child.student_id);
+
+    getAuthHeaders().then((headers) =>
+      fetch('/api/family/set-active-student', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ student_id: child.student_id })
+      }).catch(() => {})
+    );
   };
 
   return (
@@ -871,7 +877,7 @@ export function StudentsAndLinkingTab() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
               {linkedChildren.map((child) => {
-                const isSelectedOnPanel = activeChild?.id === child.student_id;
+                const isSelectedOnPanel = (student?.id ?? activeChild?.id) === child.student_id;
 
                 return (
                   <div

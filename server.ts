@@ -4725,7 +4725,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -4734,7 +4735,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -4746,7 +4747,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -4758,7 +4759,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // 4. Determine Effective Organization
       let effectiveOrgId = userOrgId;
-      if (isAdmin && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
+      if (isAdmin && !userOrgId && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
         effectiveOrgId = String(req.query.organization_id);
       }
 
@@ -4884,7 +4885,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -4893,7 +4895,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -4905,7 +4907,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -4917,7 +4919,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // 4. Determine Effective Organization
       let effectiveOrgId = userOrgId;
-      if (isAdmin && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
+      if (isAdmin && !userOrgId && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
         effectiveOrgId = String(req.query.organization_id);
       }
 
@@ -5182,7 +5184,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -5191,7 +5194,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -5203,7 +5206,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -5288,7 +5291,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -5297,7 +5301,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -5309,7 +5313,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -5327,7 +5331,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // 5. Determine Effective Organization
       let effectiveOrgId = userOrgId;
-      if (isAdmin && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
+      if (isAdmin && !userOrgId && req.query?.organization_id && isValidUUID(String(req.query.organization_id))) {
         effectiveOrgId = String(req.query.organization_id);
       }
 
@@ -5417,7 +5421,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -5426,7 +5431,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -5438,7 +5443,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -5456,7 +5461,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // 5. Tenant Resolution (Strict Server-Side Control)
       let effectiveOrgId = userOrgId;
-      if (isAdmin && req.body?.organization_id && isValidUUID(req.body.organization_id)) {
+      if (isAdmin && !userOrgId && req.body?.organization_id && isValidUUID(req.body.organization_id)) {
         effectiveOrgId = req.body.organization_id;
       }
 
@@ -5692,7 +5697,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -5701,7 +5707,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -5713,7 +5719,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -5912,7 +5918,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -5921,7 +5928,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -5933,7 +5940,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -5974,7 +5981,26 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
         return res.status(403).json({ error: "Acesso negado ao estudante." });
       }
 
-      // 7. Cascading Deletions of Child Relationships in strict order
+      // 7. Exclusão completa numa operação só (frequência, ocorrências, mapa da sala, vínculos...)
+      //    feita pela função segura do banco: ou apaga tudo, ou não apaga nada.
+      const { data: delRes, error: delRpcErr } = await sb.rpc('classium_delete_student', { p_student: targetId });
+      const rpcMissing = !!delRpcErr && /could not find the function|PGRST202/i.test(`${delRpcErr.message} ${(delRpcErr as any).code || ''}`);
+      if (!rpcMissing) {
+        if (delRpcErr || !delRes?.success) {
+          console.error('[DELETE /api/students] classium_delete_student:', delRpcErr || delRes);
+          return res.status(400).json({ error: delRes?.error || 'Não foi possível excluir o estudante. Nada foi apagado.' });
+        }
+        try {
+          const list = readStudentsFile();
+          writeStudentsFile(list.filter((s: any) => s.id !== targetId && s.student_id !== targetId));
+        } catch (fileErr) {
+          console.warn('[DELETE /api/students] File store sync notice:', fileErr);
+        }
+        return res.status(200).json({ success: true, ok: true, message: 'Estudante excluído com sucesso.' });
+      }
+
+      // (sem a parte 35 no banco: caminho antigo)
+      // 7b. Cascading Deletions of Child Relationships in strict order
       // (a) transport_students
       const { error: transportErr } = await sb
         .from('transport_students')
@@ -6112,7 +6138,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         const { data: orgMember } = await sb
           .from('organization_members')
           .select('organization_id, role, is_active')
@@ -6121,7 +6148,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -6133,7 +6160,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
@@ -6827,7 +6854,8 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       let userOrgId: string | null = null;
       let userRole: string = isAdmin ? 'admin' : 'anon';
 
-      if (!isAdmin) {
+      // administrador da plataforma que também é da escola continua vendo a escola dele
+      {
         // Query organization_members
         const { data: orgMember } = await sb
           .from('organization_members')
@@ -6837,7 +6865,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
           .maybeSingle();
 
         if (orgMember) {
-          userRole = orgMember.role;
+          if (!isAdmin) userRole = orgMember.role;
           userOrgId = isValidUUID(orgMember.organization_id) ? orgMember.organization_id : null;
         }
 
@@ -6850,7 +6878,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
             .maybeSingle();
 
           if (profile) {
-            if (!orgMember) userRole = profile.role || userRole;
+            if (!orgMember && !isAdmin) userRole = profile.role || userRole;
             if (isValidUUID(profile.organization_id)) userOrgId = profile.organization_id;
           }
         }
