@@ -13,6 +13,29 @@ import {
 } from "./server/academicAuthContext.ts";
 import { registerAsaasRoutes } from "./server/asaasRoutes.ts";
 
+// Escolhe a escola do usuário. Quem tem mais de um vínculo ativo (duas escolas, ou gestor numa e
+// responsável em outra) quebrava o .maybeSingle() e caía na escola errada, e a lista de estudantes
+// ficava vazia. Agora: a escola que a tela pediu, se o usuário for dela; senão, o vínculo mais forte.
+async function pickOrgMembership(sb: any, userId: string, req: any): Promise<any | null> {
+  const { data } = await sb
+    .from('organization_members')
+    .select('organization_id, role, is_active')
+    .eq('user_id', userId)
+    .eq('is_active', true)
+    .limit(50);
+  const rows: any[] = (data || []).filter((m: any) => m && m.organization_id);
+  if (rows.length === 0) return null;
+  const pedido = String(
+    req?.query?.organization_id ?? req?.headers?.['x-organization-id'] ?? req?.body?.organization_id ?? ''
+  ).trim();
+  if (pedido) {
+    const daTela = rows.find((m) => String(m.organization_id) === pedido);
+    if (daTela) return daTela;
+  }
+  const peso: Record<string, number> = { gestor: 0, admin: 0, secretaria: 1, coordenador: 1, pedagogo: 1, docente: 2, professor: 2, familia: 3 };
+  return rows.sort((a, b) => (peso[a.role] ?? 5) - (peso[b.role] ?? 5))[0];
+}
+
 dotenv.config();
 
 /**
@@ -4727,12 +4750,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -4887,12 +4905,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -5186,12 +5199,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -5293,12 +5301,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -5423,12 +5426,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -5699,12 +5697,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -5920,12 +5913,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -6140,12 +6128,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
 
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
@@ -6857,12 +6840,7 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
       // administrador da plataforma que também é da escola continua vendo a escola dele
       {
         // Query organization_members
-        const { data: orgMember } = await sb
-          .from('organization_members')
-          .select('organization_id, role, is_active')
-          .eq('user_id', user.id)
-          .eq('is_active', true)
-          .maybeSingle();
+        const orgMember = await pickOrgMembership(sb, user.id, req);
 
         if (orgMember) {
           if (!isAdmin) userRole = orgMember.role;
