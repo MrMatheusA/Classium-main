@@ -5563,6 +5563,10 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
         .single();
 
       if (studentInsertErr) {
+        // estudante já cadastrado nesta escola (o banco bloqueia a duplicidade)
+        if (/já está cadastrad/i.test(studentInsertErr.message || '')) {
+          return res.status(409).json({ error: studentInsertErr.message, code: 'STUDENT_DUPLICATE' });
+        }
         console.error('[POST /api/students] Supabase student insert error:', studentInsertErr);
         return res.status(500).json({ error: "Erro ao cadastrar estudante no banco de dados." });
       }
@@ -10120,175 +10124,68 @@ Sua resposta deve ser estritamente um JSON válido contendo exatamente a estrutu
     }
   });
 
+  // Ciência, assinatura e convocação da família: gravadas pelo banco com a conta
+  // de quem está logado (parte 39). Só responde "registrado" depois de gravar.
+  const familyCommReceipt = async (req: any, res: any, action: 'ack' | 'sign' | 'convocation', payload: Record<string, any>, okMessage: string) => {
+    const header = String(req.headers?.authorization || '');
+    if (!/^Bearer\s+\S+/i.test(header)) {
+      return res.status(401).json({ success: false, error: 'Sua sessão expirou. Entre de novo.' });
+    }
+    const sbUser = getSupabaseServerClient(header);
+    if (!sbUser) return res.status(503).json({ success: false, error: 'Serviço indisponível no momento. Tente de novo.' });
+    const studentId = req.body?.student_id;
+    const { data, error } = await sbUser.rpc('classium_family_comm_receipt', {
+      p_communication: req.params.id,
+      p_action: action,
+      p_payload: payload,
+      p_student: isValidUUID(studentId) ? studentId : null,
+    });
+    if (error) {
+      console.error(`[family comm ${action}]`, error);
+      return res.status(500).json({ success: false, error: 'Não foi possível registrar agora. Tente de novo.' });
+    }
+    if (!data?.success) return res.status(422).json({ success: false, error: data?.error || 'Não foi possível registrar.' });
+    return res.json({ success: true, message: okMessage, acknowledged_at: data.at, signed_at: data.at, responded_at: data.at });
+  };
+
   // POST /api/family/communications/:id/acknowledge
   app.post("/api/family/communications/:id/acknowledge", async (req, res) => {
     try {
-      const { id } = req.params;
-      const { guardian_name, student_id } = req.body;
-      const sb = getSupabaseServerClient();
-      const orgId = getCommsOrgId(req) || '11111111-1111-1111-1111-111111111111';
-      const nowIso = new Date().toISOString();
-      const ackPayload = JSON.stringify({
-        acknowledged: true,
-        acknowledged_by_name: guardian_name || 'Responsável',
-        acknowledged_at: nowIso
-      });
-
-      if (sb) {
-        const { data: existing } = await sb
-          .from('communication_recipients')
-          .select('id')
-          .eq('communication_id', id);
-
-        if (existing && existing.length > 0) {
-          await sb
-            .from('communication_recipients')
-            .update({
-              is_read: true,
-              read_at: nowIso,
-              signature_data: ackPayload
-            })
-            .eq('communication_id', id);
-        } else {
-          await sb
-            .from('communication_recipients')
-            .insert([{
-              organization_id: orgId,
-              communication_id: id,
-              recipient_id: student_id || '3514e46b-077c-4ead-9183-63f12ef2a50a',
-              recipient_type: 'guardian',
-              is_read: true,
-              read_at: nowIso,
-              signature_data: ackPayload,
-              created_at: nowIso
-            }]);
-        }
-      }
-
-      return res.json({
-        success: true,
-        message: "Ciência registrada com sucesso no banco de dados.",
-        acknowledged_at: nowIso
-      });
+      return await familyCommReceipt(req, res, 'ack', { guardian_name: req.body?.guardian_name || null }, 'Ciência registrada.');
     } catch (err: any) {
-      return res.status(500).json({ error: err.message || "Erro ao registrar ciência." });
+      return res.status(500).json({ success: false, error: 'Erro ao registrar ciência.' });
     }
   });
 
   // POST /api/family/communications/:id/sign
   app.post("/api/family/communications/:id/sign", async (req, res) => {
     try {
-      const { id } = req.params;
-      const { signed_by_name, signature_data, student_id } = req.body;
-      const sb = getSupabaseServerClient();
-      const orgId = getCommsOrgId(req) || '11111111-1111-1111-1111-111111111111';
-      const nowIso = new Date().toISOString();
-      const sigPayload = JSON.stringify({
-        signed: true,
-        signer_name: signed_by_name || 'Responsável Legal',
-        signature_data: signature_data || 'PIN_AUTHORIZED',
-        signed_at: nowIso
-      });
-
-      if (sb) {
-        const { data: existing } = await sb
-          .from('communication_recipients')
-          .select('id')
-          .eq('communication_id', id);
-
-        if (existing && existing.length > 0) {
-          await sb
-            .from('communication_recipients')
-            .update({
-              is_read: true,
-              read_at: nowIso,
-              is_signed: true,
-              signed_at: nowIso,
-              signature_data: sigPayload
-            })
-            .eq('communication_id', id);
-        } else {
-          await sb
-            .from('communication_recipients')
-            .insert([{
-              organization_id: orgId,
-              communication_id: id,
-              recipient_id: student_id || '3514e46b-077c-4ead-9183-63f12ef2a50a',
-              recipient_type: 'guardian',
-              is_read: true,
-              read_at: nowIso,
-              is_signed: true,
-              signed_at: nowIso,
-              signature_data: sigPayload,
-              created_at: nowIso
-            }]);
-        }
-      }
-
-      return res.json({
-        success: true,
-        message: "Documento assinado digitalmente com validade jurídica registrada.",
-        signed_at: nowIso
-      });
+      const { signed_by_name, signer_name, signature_data } = req.body || {};
+      return await familyCommReceipt(req, res, 'sign', {
+        signer_name: String(signed_by_name || signer_name || '').trim(),
+        signature_data: signature_data || '',
+      }, 'Documento assinado.');
     } catch (err: any) {
-      return res.status(500).json({ error: err.message || "Erro ao assinar documento." });
+      return res.status(500).json({ success: false, error: 'Erro ao assinar documento.' });
     }
   });
 
   // POST /api/family/communications/:id/respond-convocation
   app.post("/api/family/communications/:id/respond-convocation", async (req, res) => {
     try {
-      const { id } = req.params;
-      const { status, justification, reschedule_suggestion, guardian_name, student_id } = req.body;
-      const sb = getSupabaseServerClient();
-      const orgId = getCommsOrgId(req) || '11111111-1111-1111-1111-111111111111';
-      const nowIso = new Date().toISOString();
-      const convPayload = JSON.stringify({
-        convocation_status: status,
-        justification: justification || null,
-        reschedule_suggestion: reschedule_suggestion || null,
-        guardian_name: guardian_name || 'Responsável',
-        responded_at: nowIso
-      });
-
-      if (sb) {
-        const { data: existing } = await sb
-          .from('communication_recipients')
-          .select('id')
-          .eq('communication_id', id);
-
-        if (existing && existing.length > 0) {
-          await sb
-            .from('communication_recipients')
-            .update({
-              is_read: true,
-              read_at: nowIso,
-              signature_data: convPayload
-            })
-            .eq('communication_id', id);
-        } else {
-          await sb
-            .from('communication_recipients')
-            .insert([{
-              organization_id: orgId,
-              communication_id: id,
-              recipient_id: student_id || '3514e46b-077c-4ead-9183-63f12ef2a50a',
-              recipient_type: 'guardian',
-              is_read: true,
-              read_at: nowIso,
-              signature_data: convPayload,
-              created_at: nowIso
-            }]);
-        }
+      const { status, justification, reschedule_suggestion, guardian_name } = req.body || {};
+      if (!['confirmed', 'justified', 'rescheduled'].includes(String(status))) {
+        return res.status(400).json({ success: false, error: 'Escolha uma resposta para a convocação.' });
       }
-
-      return res.json({
-        success: true,
-        message: "Resposta à convocação registrada com sucesso.",
-        responded_at: nowIso
-      });
+      if (status === 'justified' && !String(justification || '').trim()) {
+        return res.status(400).json({ success: false, error: 'Escreva o motivo da ausência.' });
+      }
+      if (status === 'rescheduled' && !String(reschedule_suggestion || '').trim()) {
+        return res.status(400).json({ success: false, error: 'Sugira uma nova data ou horário.' });
+      }
+      return await familyCommReceipt(req, res, 'convocation', { status, justification, reschedule_suggestion, guardian_name }, 'Resposta à convocação registrada.');
     } catch (err: any) {
-      return res.status(500).json({ error: err.message || "Erro ao responder convocação." });
+      return res.status(500).json({ success: false, error: 'Erro ao responder convocação.' });
     }
   });
 

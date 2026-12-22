@@ -28,6 +28,7 @@ import { PanelSurface, PanelThemeProvider } from './theme/PanelThemeContext';
 import { useUrlSync } from './routing/useUrlSync';
 import { BrandShield } from './components/BrandShield';
 import { CommandPalette } from './components/header/CommandPalette';
+import { SchoolAccessGate } from './components/SchoolAccessGate';
 
 import { MobileHeader } from './components/navigation/MobileHeader';
 import { MobileDrawer } from './components/navigation/MobileDrawer';
@@ -162,6 +163,8 @@ function AppContent() {
     // Painéis: cor da marca por padrão; cada usuário pode trocar no Header
     <PanelThemeProvider userId={user?.id} defaultTheme={brand}>
       <PanelSurface data-portal={activePortal} className="relative flex h-screen flex-col overflow-hidden font-body">
+        {/* Escola nova só abre depois que o administrador da plataforma liberar */}
+        <SchoolAccessGate role={role}>
         {/* Mobile Top Header (<lg) */}
         <MobileHeader onOpenDrawer={() => setIsDrawerOpen(true)} />
 
@@ -199,6 +202,7 @@ function AppContent() {
 
         {/* Mobile Bottom Navigation (<md) */}
         <BottomNavigation onOpenMenu={() => setIsDrawerOpen(true)} />
+        </SchoolAccessGate>
       </PanelSurface>
     </PanelThemeProvider>
   );
