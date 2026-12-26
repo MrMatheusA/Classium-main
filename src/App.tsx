@@ -75,7 +75,8 @@ function AppContent() {
     }
 
     if (role === 'admin') {
-      if (!['admin', 'professor', 'family', 'commands'].includes(mode)) setMode('admin');
+      // administrador da plataforma entra direto no Painel Administrativo (/comandos)
+      if (!['admin', 'professor', 'family', 'commands'].includes(mode)) setMode('commands');
     } else if (role === 'gestor') {
       const target = access.needsOnboarding ? 'onboarding' : 'admin';
       if (mode !== target) setMode(target);
